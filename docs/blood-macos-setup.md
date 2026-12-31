@@ -113,6 +113,8 @@ What it lacks, and what the studio does instead (`src/glass.blood`):
 - **At most eight frosted panes a frame.** Later ones draw without blur, without a warning.
 - **A glass surface has no shadow.** Its shadow values carry the rim light, so the shadow is a separate box around it.
 - **Later nodes draw on top,** within the overlay layer too. Declare a menu after the rows it covers.
+- **Negative padding is ignored.** To hang a wide label from a control's right edge, put it in a column as wide as the control
+  with `align: .End`.
 - **No blur filter for images and no radial gradient.** The out-of-focus scene is resampled down and up once, when the app starts.
 - **No multi-stop gradients.** Stack two-stop ones.
 - **`v.key(.Tab, ..)` replaces focus traversal.** Shift+Tab still moves focus, and each text field answers Tab itself.

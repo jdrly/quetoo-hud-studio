@@ -235,6 +235,68 @@ test "the font menu draws over every row it covers" {
     assert s.menu == .None
 }
 
+test "labels that hang off the top row stay inside the window" {
+    for m in [Mode.Hud, Mode.Crosshair] {
+        for open in [true, false] {
+            let s = State.new()
+            send(mut s, .Show(m))
+            send(mut s, .ShowSidebar(open))
+            send(mut s, .ShowInspector(open))
+            // Undo and Redo only answer the pointer when there is something to undo and redo.
+            for _ in 0..2u64 { send(mut s, .Toggle(.Fps)) }
+            send(mut s, .Undo)
+            s.name = "My HUD"
+            s.slot = "9"
+            s.slots.used.push((9, true))
+            let w = ui.Scene.open<Msg>(1024, MIN_W, MIN_H)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let field = if m == .Hud { "name" } else { "slot" }
+            let hung: Vec<ui.Id> = [inside("pack").child(field).child("why").child("chip")]
+            for (pane, button) in [("history", "undo"), ("history", "redo"), ("show-side", "side"), ("show-inspect", "inspect")] {
+                let at = inside(pane).child(button)
+                let .Some(r) = w.rect_of(at) else { continue }
+                input_to(mut w, mut s, .Move { x: r.x + 6.0, y: r.y + 6.0 })
+                let .Some(tip) = w.rect_of(at.child("tip").child("chip")) else { assert false; return }
+                assert tip.x >= INSET && tip.x + tip.w <= MIN_W - INSET + 0.01
+                // The test font is narrow. The real one is up to a third wider, and grows away from the edge.
+                if button == "inspect" { assert tip.x + tip.w <= r.x + r.w + 0.01 }
+            }
+            for id in hung {
+                let .Some(note) = w.rect_of(id) else { assert false; return }
+                assert note.x >= INSET && note.x + note.w * 1.35 <= MIN_W - INSET
+            }
+        }
+    }
+}
+
+test "folding the sidebar never shows more blurred panes than Blood draws, and the row doesn't jump" {
+    let s = State.new()
+    let r = rig(s)
+    let .Some(before) = r.w.rect_of(bar().child("mode")) else { assert false; return }
+    click(mut r, mut s, placed("side").child("side").child("pane").child("top").child("hide").child("action"))
+    // Still sliding: the sidebar is there, so the button that brings it back isn't yet.
+    assert r.w.rect_of(placed("side").child("side")) is .Some(_) && r.w.rect_of(bar().child("show-side")) is .None
+    let .Some(after) = r.w.rect_of(bar().child("mode")) else { assert false; return }
+    assert after.x <= before.x
+    let done = rig(s)
+    assert done.w.rect_of(placed("side").child("side")) is .None && done.w.rect_of(bar().child("show-side")) is .Some(_)
+    let .Some(rest) = done.w.rect_of(bar().child("mode")) else { assert false; return }
+    assert std.f32.abs(rest.x - (LIGHTS_W + BAR_H + 8.0)) < 0.01
+}
+
+test "doing anything else closes an open menu" {
+    for m in [Menu.Source, Menu.Family] {
+        let s = State.new()
+        let others: Vec<Msg> = [.ShowGrid(true), .Snap(true), .Undo, .SetBackdrop(.Dark), .SetScene(.Spectating), .Toggle(.Fps), .Fonts, .Name("x"), .Install]
+        for msg in others {
+            s.menu = m
+            send(mut s, msg.clone())
+            assert s.menu == .None
+        }
+    }
+}
+
 priv const DRAFTS: str = "/home/Library/Application Support/Quetoo HUD Studio"
 
 test "quitting and opening the app again brings the unfinished work back" {
@@ -293,14 +355,53 @@ test "a draft is saved soon after an edit, but not at every step of a drag" {
     }
 }
 
+/// A draft with two widgets nothing links to, which say they hold each other.
+priv fn looped() -> str {
+    let d = State.new().draft()
+    let n = d.hud.tree.nodes.len()
+    d.hud.tree.nodes.push(Node { parent: n + 1 })
+    d.hud.tree.nodes.push(Node { parent: n })
+    std.json.encode<Draft>(d)
+}
+
+test "a disk that refuses a draft is reported once, and tried again on the way out" {
+    provide { std.sys.MemFs } {
+        // A file where the folder should be stops every save.
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.Fs.write("/home/studio", std.bytes.of_str("x"))?
+        let s = State.new()
+        let auto = Autosave { saved: .Some(s.draft()) }
+        let t = SAVE_EVERY_NS
+        s.dialog = .Fonts
+        send(mut s, .Name("a"))
+        s.dialog = .Fonts
+        assert !auto.tick("/home/studio", mut s, t * 2, false)
+        // Nothing was said over the other dialog, so it is still to be said.
+        assert s.dialog == .Fonts && !auto.told && auto.is_due(s)
+        s.dialog = .None
+        send(mut s, .Name("ab"))
+        assert !auto.tick("/home/studio", mut s, t * 4, false) && s.dialog is .Failed { .. } && auto.told
+        send(mut s, .Close)
+        send(mut s, .Name("abc"))
+        assert !auto.tick("/home/studio", mut s, t * 6, false) && s.dialog == .None
+        // Waiting doesn't retry the same work over and over, but quitting does.
+        std.sys.Fs.remove("/home/studio")?
+        assert !auto.tick("/home/studio", mut s, t * 8, false) && load_draft("/home/studio") is .None
+        assert !auto.tick("/home/studio", mut s, t * 8, true) && !auto.is_due(s)
+        assert load_draft("/home/studio") is .Some(d) && d.name == "abc"
+    }
+}
+
 test "a damaged draft is set aside instead of stopping the app or being overwritten" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all(DRAFTS)?
         let good = std.json.encode<Draft>(State.new().draft())
-        let bad: [str; 5] = [
+        let bad: [str; 7] = [
             "", "{", "{\"version\":1}", good.replace("\"version\":1", "\"version\":99"),
             // A widget that says it is its own child.
             good.replace("\"kids\":[1", "\"kids\":[0"),
+            // One listed twice.
+            good.replace("\"kids\":[1", "\"kids\":[1,1"), looped(),
         ]
         for text in bad {
             assert text != good

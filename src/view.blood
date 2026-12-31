@@ -41,9 +41,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         // Clear of the sidebar while it is open, else of the window buttons.
-        let left = LIGHTS_W + (INSET * 2.0 + LIST_W - LIGHTS_W) * side
+        // The button that brings the sidebar back takes over once the sidebar is gone, in room kept for it:
+        // nothing jumps, and there are never more than the eight blurred panes Blood draws.
+        let folded = side <= 0.004
+        let closed = if folded { LIGHTS_W } else { LIGHTS_W + BAR_H + 8.0 }
+        let left = closed + (INSET * 2.0 + LIST_W - closed) * side
         at(mut v, "bar", 0, left, INSET) { mut v =>
-            v.row("bar", ui.Box { w: .Fixed { pt: w - left - INSET }, h: .Fixed { pt: BAR_H }, align: .Center, gap: 8.0 }) { mut v => toolbar(mut v, s) }
+            v.row("bar", ui.Box { w: .Fixed { pt: w - left - INSET }, h: .Fixed { pt: BAR_H }, align: .Center, gap: 8.0 }) { mut v => toolbar(mut v, s, folded) }
         }
         dialogs(mut v, s)
     }
@@ -131,8 +135,8 @@ priv fn capsule(mut v: ui.View<Msg>, key: str, gap: f32, body: |mut ui.View<Msg>
     }
 }
 
-priv fn toolbar(mut v: ui.View<Msg>, s: State) {
-    if !s.sidebar {
+priv fn toolbar(mut v: ui.View<Msg>, s: State, folded: bool) {
+    if folded {
         capsule(mut v, "show-side", 0.0) { mut v => icon_button(mut v, "side", "sidebar.left", "Show the sidebar", "Show Sidebar", false, true, 24.0, .ShowSidebar(true)) }
     }
     capsule(mut v, "mode", 0.0) { mut v =>
@@ -158,7 +162,7 @@ priv fn toolbar(mut v: ui.View<Msg>, s: State) {
     v.stack("go", ui.Box { w: .Hug, h: .Hug, style: above }) { mut v => button(mut v, "install", "Install", .Main, ready, .Install) }
     capsule(mut v, "show-inspect", 0.0) { mut v =>
         let (name, tip) = if s.inspector { ("Hide the inspector", "Hide Inspector") } else { ("Show the inspector", "Show Inspector") }
-        icon_button(mut v, "inspect", "sidebar.right", name, tip, s.inspector, true, 24.0, .ShowInspector(!s.inspector))
+        icon_button_in(mut v, "inspect", "sidebar.right", name, tip, s.inspector, true, 24.0, palette().soft, .Right, .ShowInspector(!s.inspector))
     }
 }
 
@@ -174,7 +178,7 @@ priv fn pack_controls(mut v: ui.View<Msg>, s: State) {
     v.stack("name", ui.Box { w: .Fixed { pt: 132.0 }, h: .Fill }) { mut v =>
         v.field("name", "HUD name", s.name, ui.FieldSpec { w: .Fill, h: .Fill, style: st }) { move text => .Name(move text) }
         v.on_key(.Tab, ui.Mods {}, .Stay)
-        if why is .Some(_) { hang_note(mut v, "why", name_hint(s.name)) }
+        if why is .Some(_) { hang_note(mut v, "why", name_hint(s.name), 132.0, .Left) }
     }
 }
 
@@ -205,7 +209,7 @@ priv fn slot_controls(mut v: ui.View<Msg>, s: State) {
     v.stack("slot", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fill }) { mut v =>
         v.field("slot", "Crosshair slot, 1 to 100", s.slot, ui.FieldSpec { w: .Fill, h: .Fill, style: st }) { move t => .Slot(move t) }
         v.on_key(.Tab, ui.Mods {}, .Stay)
-        if !ok { hang_note(mut v, "why", text) }
+        if !ok { hang_note(mut v, "why", text, 44.0, .Right) }
     }
     if ok { v.text_box("state", text, .Hug, .Fill, quiet) }
     let used = parse_slot(s.slot) is .Some(n) && s.slots.state(n) == .Svg
@@ -270,7 +274,7 @@ priv fn widget_list(mut v: ui.View<Msg>, s: State) {
             if e.optional() {
                 v.row("side", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                     let name = if shown { "Hide ${e.title()}" } else { "Show ${e.title()}" }
-                    icon_button_in(mut v, "eye", if shown { "eye" } else { "eye.slash" }, name, "", false, true, 22.0, if shown && !on { white(0.2) } else { p.soft }, .Toggle(e))
+                    icon_button_in(mut v, "eye", if shown { "eye" } else { "eye.slash" }, name, "", false, true, 22.0, if shown && !on { white(0.2) } else { p.soft }, .Left, .Toggle(e))
                 }
             }
         }

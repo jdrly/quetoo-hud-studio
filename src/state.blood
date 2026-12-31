@@ -294,10 +294,11 @@ priv fn State.swap_history(mut s: State, back: bool) {
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let _ = cmds
     if !(msg is .Hex { .. }) { s.hex_key = "" }
+    // Doing anything else closes an open menu.
+    if !(msg is .Open(_)) { s.menu = .None }
     match msg {
         .Show(m) => {
             s.mode = m
-            s.menu = .None
             s.color_open = ""
         }
         .Start(p) => {
@@ -306,7 +307,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.opened = ""
         }
         .OpenPack(name) => {
-            s.menu = .None
             s.effects.push(.OpenPack { name: name.clone() })
         }
         .Name(text) => s.name = slug_of(text)
@@ -314,14 +314,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.element = e
             s.part = 0
             s.color_open = ""
-            s.menu = .None
             s.split = false
             s.last_edit = ""
         }
         .PickPart(i) => {
             s.part = i
             s.color_open = ""
-            s.menu = .None
             s.split = false
         }
         .Toggle(e) => {
@@ -330,7 +328,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Set { name, value } => {
             s.set_part(name, value)
-            if name == "font-family" { s.menu = .None }
         }
         .Hex { name, text } => {
             s.hex_key = name.clone()
@@ -378,7 +375,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetScene(c) => s.scene = c
         .SetScreen(i) => {
             s.screen = std.num.min<u64>(i, SCREENS.len() - 1)
-            s.menu = .None
         }
         .Grab(e) => {
             let element = s.grabbed(e)
@@ -388,7 +384,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.split = false
             }
             s.color_open = ""
-            s.menu = .None
             s.last_edit = ""
             s.drag = .Some(Dragging { element, picked: e })
         }
@@ -451,7 +446,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => s.swap_history(true)
         .Redo => s.swap_history(false)
         .Install => {
-            s.menu = .None
             if s.dialog == .None {
                 if s.mode == .Hud {
                     if bad_name(s.name) is .None { s.effects.push(.InstallHud { overwrite: false }) }
@@ -467,7 +461,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Close => {
             s.dialog = .None
-            s.menu = .None
             s.copied = false
         }
         .Copy(text) => {
@@ -481,17 +474,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .RestoreFont(i) => s.effects.push(.RestoreFont { slot: i })
         .ShowSidebar(yes) => {
             s.sidebar = yes
-            s.menu = .None
         }
         .ShowInspector(yes) => {
             s.inspector = yes
-            s.menu = .None
         }
         .Panels => {
             let any = s.sidebar || s.inspector
             s.sidebar = !any
             s.inspector = !any
-            s.menu = .None
         }
         .Stay => {}
     }

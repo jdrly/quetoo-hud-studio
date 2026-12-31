@@ -71,11 +71,11 @@ priv fn small_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
 
 /// A round button with a symbol. Its name shows on hover, and `on` keeps it lit.
 priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: str, name: str, tip: str, on: bool, enabled: bool, side: f32, move msg: Msg) {
-    icon_button_in(mut v, key, symbol, name, tip, on, enabled, side, palette().soft, move msg)
+    icon_button_in(mut v, key, symbol, name, tip, on, enabled, side, palette().soft, .Left, move msg)
 }
 
 /// The same button with its symbol in another colour.
-priv fn icon_button_in(mut v: ui.View<Msg>, key: str, symbol: str, name: str, tip: str, on: bool, enabled: bool, side: f32, tint: ui.Color, move msg: Msg) {
+priv fn icon_button_in(mut v: ui.View<Msg>, key: str, symbol: str, name: str, tip: str, on: bool, enabled: bool, side: f32, tint: ui.Color, hang: Hang, move msg: Msg) {
     let p = palette()
     v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
         let id = v.scope_id()
@@ -97,12 +97,19 @@ priv fn icon_button_in(mut v: ui.View<Msg>, key: str, symbol: str, name: str, ti
             let color = if !enabled { white(0.14) } else if on { p.text } else { tint }
             v.system_symbol("s", symbol, 18.0, if side < 24.0 { 11.0 } else { 13.0 }, 2u8, .Color { color })
         }
-        if !tip.is_empty() && v.hover_within(id) { tooltip(mut v, tip, side) }
+        if !tip.is_empty() && v.hover_within(id) { tooltip(mut v, tip, side, hang) }
     }
 }
 
+/// Which edge of its control a hanging label lines up with, so one near the window's edge stays inside.
+@derive(Copy, Eq, Show)
+pub enum Hang { Left, Right }
+
+/// A label wider than its control runs over the other edge.
+priv fn Hang.align(h: Hang) -> ui.Align { if h == .Left { .Start } else { .End } }
+
 /// A button's name and shortcut under it, over everything else.
-priv fn tooltip(mut v: ui.View<Msg>, text: str, below: f32) {
+priv fn tooltip(mut v: ui.View<Msg>, text: str, side: f32, hang: Hang) {
     let p = palette()
     let font = ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
     let w = std.f32.ceil(v.measure_text(text, font)) + 20.0
@@ -111,7 +118,7 @@ priv fn tooltip(mut v: ui.View<Msg>, text: str, below: f32) {
         shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.35,
     })
     let ink = v.style(ui.Style { font, text_trim: .Cap, color: .Some(p.text) })
-    v.col("tip", ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 0.0, top: below + 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col("tip", ui.Box { w: .Fixed { pt: side }, h: .Hug, align: hang.align(), pad: ui.Insets { left: 0.0, top: side + 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.decorative()
         v.col("chip", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 26.0 }, style: chip }) { mut v => v.text_box("t", text, .Fill, .Fill, ink) }
     }
@@ -237,7 +244,7 @@ priv fn bare_field(mut v: ui.View<Msg>) -> ui.StyleId {
 }
 
 /// What is wrong with a field in the top row, hung under it.
-priv fn hang_note(mut v: ui.View<Msg>, key: str, text: str) {
+priv fn hang_note(mut v: ui.View<Msg>, key: str, text: str, control: f32, hang: Hang) {
     let font = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
     let w = std.f32.ceil(v.measure_text(text, font)) + 24.0
     let chip = v.style(ui.Style {
@@ -245,7 +252,7 @@ priv fn hang_note(mut v: ui.View<Msg>, key: str, text: str) {
         radius: 13.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.35,
     })
     let ink = v.style(ui.Style { font, text_trim: .Cap, color: .Some(ui.Color.from_rgb(0xf0c274, 1.0)) })
-    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 0.0, top: BAR_H + 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col(key, ui.Box { w: .Fixed { pt: control }, h: .Hug, align: hang.align(), pad: ui.Insets { left: 0.0, top: BAR_H + 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("chip", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 26.0 }, style: chip }) { mut v => v.text_box("t", text, .Fill, .Fill, ink) }
     }
 }

@@ -52,21 +52,26 @@ pub fn State.resume(mut s: State, move d: Draft) {
     s.refresh()
 }
 
-/// Whether every link in the arena leads somewhere and nothing loops, so a damaged file can't stop the app.
+/// Whether every link in the arena leads somewhere and nothing loops, so a damaged file can't stop the
+/// app. A widget nothing links to is fine: editing can leave one behind.
 priv fn is_sound(t: Tree) -> bool {
-    if t.nodes.is_empty() || t.nodes[0].parent != NONE { return false }
-    let todo: Vec<u64> = [0]
-    let seen: u64 = 0
-    while !todo.is_empty() {
-        let .Ok(ix) = (try todo.pop()) else { break }
-        seen += 1
-        if seen > t.nodes.len() { return false }
+    let count = t.nodes.len()
+    if count == 0 || t.nodes[0].parent != NONE { return false }
+    let listed: Vec<bool> = Vec.filled(count, false)
+    for ix in 0..count {
         for k in t.nodes[ix].kids {
-            if k == 0 || k >= t.nodes.len() || t.nodes[k].parent != ix { return false }
-            todo.push(k)
+            if k == 0 || k >= count || listed[k] || t.nodes[k].parent != ix { return false }
+            listed[k] = true
+        }
+        // Every widget has to reach the top, linked or not, because searches start from any of them.
+        let at = t.nodes[ix].parent
+        let steps: u64 = 0
+        while at != NONE {
+            steps += 1
+            if at >= count || steps > count { return false }
+            at = t.nodes[at].parent
         }
     }
-    for n in t.nodes { if n.parent != NONE && n.parent >= t.nodes.len() { return false } }
     true
 }
 
@@ -88,12 +93,19 @@ pub fn load_draft(dir: str) -> Option<Draft> needs { std.sys.Fs } {
         for dim in d.crosshair.shape.dims() { out.crosshair.set(dim, d.crosshair.get(dim)) }
         return .Some(out)
     }
-    let _: Option<()> = try std.sys.Fs.rename(path, "$path.bad")
+    std.sys.Fs.rename(path, "$path.bad") catch { std.sys.IoError { .. } => return .None }
     .None
 }
 
 /// Decides when to write: soon after an edit, but not for every step of a drag.
-pub struct Autosave { pub saved: Option<Draft> = .None, pub last_ns: u64 = 0, pub failed: bool = false }
+pub struct Autosave {
+    pub saved: Option<Draft> = .None
+    /// What the disk refused last, so it is only tried again after another edit, or on the way out.
+    pub refused: Option<Draft> = .None
+    pub last_ns: u64 = 0
+    /// The user has been told that saving doesn't work.
+    pub told: bool = false
+}
 
 pub const SAVE_EVERY_NS: u64 = 500000000
 
@@ -103,17 +115,22 @@ pub fn Autosave.is_due(a: Autosave, s: State) -> bool { !(a.saved is .Some(d) &&
 /// whether a change is still waiting.
 pub fn Autosave.tick(mut a: Autosave, dir: str, mut s: State, ns: u64, now: bool) -> bool needs { std.sys.Fs } {
     if !a.is_due(s) { return false }
+    if !now && a.refused is .Some(d) && d.matches(s) { return false }
     if !now && (s.drag is .Some(_) || ns < a.last_ns + SAVE_EVERY_NS) { return true }
     a.last_ns = ns
     let d = s.draft()
     let written: Option<()> = try save_draft(dir, d)
-    if written is .None {
-        // Said once: a full disk shouldn't interrupt every edit. The next change tries again.
-        if !a.failed && s.dialog == .None { s.dialog = .Failed { reason: "Your work can't be saved in $dir, so it will be gone when you quit. Install it to keep it." } }
-        a.failed = true
-    } else {
-        a.failed = false
+    if written is .Some(_) {
+        a.saved = .Some(move d)
+        a.refused = .None
+        a.told = false
+        return false
     }
-    a.saved = .Some(move d)
+    a.refused = .Some(move d)
+    // Said once: a full disk shouldn't interrupt every edit. Another open dialog goes first.
+    if !a.told && s.dialog == .None {
+        s.dialog = .Failed { reason: "Your work can't be saved in $dir, so it will be gone when you quit. Install it to keep it." }
+        a.told = true
+    }
     false
 }
