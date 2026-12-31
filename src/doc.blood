@@ -151,12 +151,24 @@ pub fn Doc.show(mut d: Doc, e: Element, on: bool) {
             }
         } else {
             // A named container left empty would still paint its own background and padding.
-            while at != NONE && at != 0 && d.tree.nodes[at].id != "layout" {
-                if !d.tree.nodes[at].id.is_empty() && is_empty(d.tree, at) { d.tree.nodes[at].off = true }
-                at = d.tree.nodes[at].parent
-            }
+            close_empty(mut d.tree, at)
         }
     }
+}
+
+/// Switches off named containers that show nothing, from `from` up to `#layout`.
+priv fn close_empty(mut t: Tree, from: u64) {
+    let at = from
+    while at != NONE && at != 0 && t.nodes[at].id != "layout" {
+        if !t.nodes[at].id.is_empty() && is_empty(t, at) { t.nodes[at].off = true }
+        at = t.nodes[at].parent
+    }
+}
+
+/// Whether the widget list has a use for an entry: a group whose widgets all moved out has none.
+pub fn Doc.has(d: Doc, e: Element) -> bool {
+    let found = d.members(e)
+    !e.optional() || (!found.is_empty() && !hollow(d.tree, found[0]))
 }
 
 /// Whether a container shows no widget. Bare views, such as dividers, don't count as one.
@@ -208,8 +220,6 @@ pub fn Doc.parts(d: Doc, e: Element) -> Vec<Part> {
     let sel = if e == .TeamScores { "${t.selector(shared_parent(t, found))} TeamScoreView" } else { t.selector(ix) }
     let top = t.anchor_of(ix)
     let out: Vec<Part> = []
-    let outer = t.selector(top)
-    let group: PartKind = if is_a(t.nodes[top].class, "StackView") { .Stack } else { .Box }
     match e {
         .Screen => out.push(Part { label: "Edge", kind: .Box, selector: sel })
         .Vitals | .Scores => out.push(Part { label: "Group", kind: .Stack, selector: sel, anchor: ix == top })
@@ -219,17 +229,14 @@ pub fn Doc.parts(d: Doc, e: Element) -> Vec<Part> {
             out.push(Part { label: "Icon", kind: .Icon, selector: "$sel ImageView" })
             out.push(Part { label: "Caption", kind: .Text, selector: "$sel .caption" })
             // A corner pack keeps ammo in a card of its own, which no other entry reaches.
-            if e == .Ammo && top != ix && t.nodes[top].kids.len() == 1 {
-                out.push(Part { label: "Group", kind: group, selector: outer, anchor: true })
+            if e == .Ammo && stack_above(t, ix) is .Some(g) && t.nodes[g].kids.len() == 1 {
+                out.push(Part { label: "Group", kind: .Stack, selector: t.selector(g) })
             }
         }
         .Timer | .Fps | .Ping | .Frags | .Deaths | .TeamScores => {
             out.push(Part { label: "Number", kind: .Text, selector: "$sel .value", locked: e == .TeamScores })
             out.push(Part { label: "Caption", kind: .Text, selector: "$sel .caption" })
             out.push(Part { label: "Card", kind: .Stack, selector: sel.clone(), anchor: ix == top })
-            if e == .Timer && top != ix {
-                out.push(Part { label: "Position", kind: group, selector: outer, anchor: true })
-            }
         }
         .ItemTimers | .Powerups => {
             let card = "$sel ${e.class()}"
@@ -250,11 +257,9 @@ pub fn Doc.parts(d: Doc, e: Element) -> Vec<Part> {
             out.push(Part { label: "Card", kind: .Stack, selector: sel.clone(), anchor: ix == top })
             out.push(Part { label: "Text", kind: .Text, selector: "$sel > Text" })
             out.push(Part { label: "Icon", kind: .Icon, selector: "$sel ImageView" })
-            if top != ix { out.push(Part { label: "Position", kind: group, selector: outer, anchor: true }) }
         }
         .TargetName => {
             out.push(Part { label: "Text", kind: .Text, selector: sel.clone() })
-            if top != ix { out.push(Part { label: "Position", kind: group, selector: outer, anchor: true }) }
         }
         .AllText => {}
     }
@@ -400,8 +405,20 @@ priv fn restore(mut d: Doc, spare: Tree, ix: u64) {
         chain.push(at)
         at = spare.nodes[at].parent
     }
-    chain.reverse()
     let home = d.tree.by_id("layout") ?? 0
+    // A widget that was moved goes back to its positioning view, not to the group it came from.
+    let line: Vec<u64> = [ix]
+    for c in chain { line.push(c) }
+    for i in 0..line.len() {
+        let id = spare.nodes[line[i]].id.clone()
+        if id.is_empty() || !names_rule(d.sheet, place_selector(id)) { continue }
+        let found: Option<u64> = .None
+        for k in 0..d.tree.nodes.len() { if d.tree.nodes[k].classes.contains(place_class(id)) { found = .Some(k) } }
+        home = found ?? d.tree.add(home, Node { classes: [place_class(id)] })
+        chain = if i == 0 { [] } else { line.slice(1, i + 1) }
+        break
+    }
+    chain.reverse()
     for c in chain {
         let found = stand_in(d, spare, c, home)
         home = match found {
@@ -421,6 +438,8 @@ priv fn restore(mut d: Doc, spare: Tree, ix: u64) {
     }
     let _ = insert(mut d.tree, spare, ix, home)
 }
+
+priv fn names_rule(sheet: Sheet, selector: str) -> bool { rule_index(sheet, selector) is .Some(_) }
 
 /// The pack's own container for one of the preset's.
 priv fn stand_in(d: Doc, spare: Tree, c: u64, home: u64) -> Option<u64> {

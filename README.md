@@ -7,7 +7,11 @@ Exports standard Quetoo `ui/hud/<name>/` (`hud.json` + `hud.css`) packs and `pic
 ## What it does
 
 - **HUD Studio:** start from Quetoo Default, Quetoo Chrome or Competitive Compact, or open an installed pack. Move, restyle and
-  hide every widget with controls that only offer what Quetoo reads. The 16:9 preview uses Quetoo's own layout rules and fonts.
+  hide every widget with controls that only offer what Quetoo reads. The 16:9 preview uses Quetoo's own layout rules and fonts,
+  and the game's own icons when Quetoo is installed.
+- **Edit on the canvas:** drag a widget anywhere, snap it to a 4, 8, 16 or 32 pixel grid, or nudge it with the arrow keys
+  (one pixel, or one grid step with Shift). Pick a group in the sidebar to move it as one. A moved widget holds on to its nearest
+  screen edge, so it keeps its place at every resolution up to 4K.
 - **Crosshair Studio:** seven parametric shapes with a black outline, previewed in any color over dark, arena, bright and
   bright green enemy backdrops, at actual size too.
 - **Install to Quetoo:** checks the files, writes them to Quetoo's user directory, and gives you the console command that loads
@@ -25,11 +29,14 @@ scripts/build-macos.sh
 open "build/Quetoo HUD Studio.app"
 ```
 
-`scripts/verify-quetoo.sh` installs sample packs into a scratch folder and loads each one in a real local Quetoo.
+`scripts/check.sh` runs every check that needs no window. `scripts/verify-quetoo.sh` installs sample packs into a scratch folder,
+loads each one in a real local Quetoo, and with ImageMagick installed also checks that dragged widgets sit on the exact pixel.
 
 See [docs/blood-macos-setup.md](docs/blood-macos-setup.md) for installing Blood, signing and notarizing.
 
 ## Credits
 
 The fonts in `assets/fonts/` are the ones Quetoo uses, under the SIL Open Font License (see the `OFL` files beside them). The
-"Quetoo Default" and "Quetoo Chrome" starting points recreate Quetoo's stock HUDs. Icons and backdrops are drawn for this app.
+"Quetoo Default" and "Quetoo Chrome" starting points recreate Quetoo's stock HUDs. The backdrops in `assets/scenes/` are Quetoo
+screenshots under CC BY-SA 4.0, with credits in `assets/scenes/LICENSE.txt`. Item icons are read from your Quetoo installation;
+the plain stand-ins shown without one are drawn for this app.

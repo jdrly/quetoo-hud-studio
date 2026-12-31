@@ -250,6 +250,10 @@ All findings below are verified against `Style.c`, `Stylesheet.c`, `Selector.c`,
   which isn't stable. When two rules of equal weight set one property on one view, either can win. Specificity also only counts
   inside one stylesheet: a later stylesheet always beats an earlier one.
 
+- **Negative padding works, but never on its own.** `sizeThatFits` clamps to `min-size`, so padding that sums below minus the
+  content's size collapses the view. A matched pair (`padding: 0 -20 0 20`) shifts content without changing its size. Checked in
+  the game to the pixel.
+
 ### 3.3 Complete Supported Property Reference
 
 #### `View` Properties (All Widgets)

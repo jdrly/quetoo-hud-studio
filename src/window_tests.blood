@@ -27,9 +27,9 @@ priv fn input_to(mut w: ui.Scene<Msg>, mut s: State, input: ui.Input) {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 }
 
-priv fn bar() -> ui.Id { ui.key("root").child("window").child("bar") }
+priv fn bar() -> ui.Id { ui.key("root").child("window").child("main").child("bar") }
 
-priv fn body() -> ui.Id { ui.key("root").child("window").child("body") }
+priv fn body() -> ui.Id { ui.key("root").child("window").child("main").child("body") }
 
 priv fn send(mut s: State, move msg: Msg) {
     let cmds = ui.Cmds.new<Msg>()
@@ -89,8 +89,10 @@ test "the controls under the preview and in the toolbar fit the smallest window"
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         let stage = body().child("stage")
         let .Some(room) = w.rect_of(stage) else { assert false; return }
-        for name in ["back", "scene", "screen", "zoom"] {
-            if w.rect_of(stage.child("dock").child(name)) is .Some(r) { assert r.x >= room.x && r.x + r.w <= room.x + room.w }
+        for at in ["dock", "tools"] {
+            for name in ["back", "rule-1", "scene", "rule-2", "screen", "zoom", "grid", "snap", "size"] {
+                if w.rect_of(stage.child(at).child(name)) is .Some(r) { assert r.x >= room.x && r.x + r.w <= room.x + room.w }
+            }
         }
         let .Some(install) = w.rect_of(bar().child("install")) else { assert false; return }
         assert install.x + install.w <= MIN_W
@@ -122,7 +124,7 @@ test "clicking a widget in the preview selects it" {
     let y = rect.y + (n.y + n.h / 2).to_f32() * k
     input_to(mut r.w, mut s, .Down { x, y })
     input_to(mut r.w, mut s, .Up { x, y })
-    assert s.element == .Health
+    assert s.element == .Health && s.undo.is_empty() && s.drag is .None
 }
 
 test "a slider drag is one undo step, and undo and redo restore the pack" {
@@ -257,4 +259,169 @@ test "the tint command never sends Quetoo a colour it would swap for white" {
     assert tint_command(Rgba { r: 0, g: 255, b: 64, a: 255 }) == "set cg_drawCrosshairColor 00ff40; set cg_drawCrosshairAlpha 1"
     assert tint_command(Rgba { r: 255, g: 0, b: 0, a: 128 }).ends_with("Alpha 0.50")
     assert tint_command(Rgba { a: 255 }).contains("010101")
+}
+
+/// Where an entry sits in the preview, in HUD pixels.
+priv fn spot_of(s: State, e: Element) -> Spot { s.work.doc.frame_of(s.stage, e) ?? Spot {} }
+
+test "dragging a widget with the mouse moves it by exactly that much, in one undo step" {
+    let s = State.new()
+    let r = rig(s)
+    let preview = body().child("stage").child("area").child("preview")
+    let .Some(rect) = r.w.rect_of(preview) else { assert false; return }
+    let k = rect.w / 1920.0
+    let before = spot_of(s, .WeaponBar)
+    let work = s.work.clone()
+    // Near the bar's top left corner, clear of the vitals below it.
+    let x = rect.x + (before.x + 12).to_f32() * k
+    let y = rect.y + (before.y + 8).to_f32() * k
+    input_to(mut r.w, mut s, .Down { x, y })
+    input_to(mut r.w, mut s, .Move { x: x + 1.0, y })
+    // A wobble inside the click distance isn't a drag.
+    assert s.work == work
+    for i in 1..=10u64 { input_to(mut r.w, mut s, .Move { x: x + i.to_f32() * 5.0, y: y - i.to_f32() * 10.0 }) }
+    input_to(mut r.w, mut s, .Up { x: x + 50.0, y: y - 100.0 })
+    let after = spot_of(s, .WeaponBar)
+    let dx = std.f32.round(50.0 / k).to_i64()
+    let dy = std.f32.round(100.0 / k).to_i64()
+    assert after.x == before.x + dx && after.y == before.y - dy
+    assert after.w == before.w && after.h == before.h
+    assert s.element == .WeaponBar && s.undo.len() == 1 && s.drag is .None
+    send(mut s, .Undo)
+    assert s.work == work
+}
+
+test "arrow keys nudge the picked widget by a pixel, or by a grid step with Shift" {
+    let s = State.new()
+    let r = rig(s)
+    send(mut s, .Pick(.Pickup))
+    let a = spot_of(s, .Pickup)
+    for _ in 0..3u64 { input_to(mut r.w, mut s, .Key { key: .Left }) }
+    input_to(mut r.w, mut s, .Key { key: .Down })
+    let b = spot_of(s, .Pickup)
+    assert b.x == a.x - 3 && b.y == a.y + 1
+    // One run of presses is one undo step.
+    assert s.undo.len() == 1
+    send(mut s, .GridSize(2))
+    input_to(mut r.w, mut s, .Key { key: .Left, mods: ui.Mods { shift: true } })
+    assert spot_of(s, .Pickup).x == b.x - 16
+    send(mut s, .Undo)
+    assert spot_of(s, .Pickup) == a
+    // No nudging behind a dialog, in the crosshair studio, or without a widget.
+    let work = s.work.clone()
+    s.dialog = .Fonts
+    send(mut s, .Nudge { dx: 1, dy: 0, far: false })
+    s.dialog = .None
+    send(mut s, .Pick(.AllText))
+    send(mut s, .Nudge { dx: 1, dy: 0, far: false })
+    send(mut s, .Pick(.Pickup))
+    send(mut s, .Show(.Crosshair))
+    send(mut s, .Nudge { dx: 1, dy: 0, far: false })
+    assert s.work == work
+}
+
+test "snapping puts the corner on the grid" {
+    for g in [1i64, 4, 8, 16, 32] {
+        for v in -40..200i64 {
+            let n = snapped(v, g)
+            assert n - v <= g / 2 && v - n <= g / 2 && (n / g) * g == n
+        }
+    }
+    let s = State.new()
+    send(mut s, .Snap(true))
+    for i in 0..GRIDS.len() {
+        send(mut s, .GridSize(i))
+        send(mut s, .Grab(.Pickup))
+        send(mut s, .Drag { dx: -301 - i.to_i64(), dy: 203 })
+        let p = spot_of(s, .Pickup)
+        assert p.x % GRIDS[i] == 0 && p.y % GRIDS[i] == 0
+        send(mut s, .Drop)
+    }
+}
+
+test "a cancelled drag leaves nothing behind" {
+    let s = State.new()
+    let work = s.work.clone()
+    send(mut s, .Grab(.Health))
+    send(mut s, .Drag { dx: 40, dy: -300 })
+    assert s.work != work
+    send(mut s, .CancelDrag)
+    assert s.work == work && s.undo.is_empty() && s.redo.is_empty()
+}
+
+test "a drag moves the picked group, and a click picks the widget inside it" {
+    let s = State.new()
+    send(mut s, .Pick(.Vitals))
+    let armor = spot_of(s, .Armor)
+    send(mut s, .Grab(.Health))
+    send(mut s, .Drag { dx: 25, dy: -100 })
+    send(mut s, .Drop)
+    assert spot_of(s, .Armor).x == armor.x
+    assert s.element == .Vitals && spot_of(s, .Armor).y == armor.y - 100
+    send(mut s, .Grab(.Health))
+    send(mut s, .Drop)
+    assert s.element == .Health
+}
+
+test "4K lays the HUD out on 3840 by 2160" {
+    let s = State.new()
+    send(mut s, .SetScreen(4))
+    let c = s.canvas()
+    assert c.w == 3840 && c.h == 2160
+    let h = spot_of(s, .Health)
+    assert h.y + h.h == 2160 - 32
+    let _ = rig(s)
+}
+
+test "the drawn grid stays readable and inside a canvas's stroke limit" {
+    for (w, _) in SCREENS {
+        for g in GRIDS {
+            for width in [500.0f32, 900.0, 3400.0] {
+                let k = width / w.to_f32()
+                let gap = (g * grid_stride(g, k)).to_f32() * k
+                assert gap >= 6.0
+            }
+        }
+    }
+    let s = State.new()
+    send(mut s, .ShowGrid(true))
+    send(mut s, .GridSize(0))
+    let _ = rig(s)
+}
+
+test "sidebar rows are centred, and every segment has room for its label" {
+    let s = State.new()
+    let r = rig(s)
+    let list = ui.key("root").child("window").child("side").child("list")
+    for i in 0..ELEMENTS.len() {
+        let row = list.child("entry").index(i)
+        let .Some(all) = r.w.rect_of(row) else { assert false; return }
+        let .Some(pill) = r.w.rect_of(row.child("pick")) else { assert false; return }
+        assert pill.y == all.y && pill.h == all.h && all.h == 30.0
+        if r.w.rect_of(row.child("side").child("eye")) is .Some(eye) {
+            assert std.f32.abs(eye.y + eye.h * 0.5 - pill.y - pill.h * 0.5) < 0.01
+        }
+    }
+}
+
+test "real game icons come first, then stand-ins" {
+    provide { std.sys.MemFs } {
+        let plain = icon_pixels(.Rocket, 32, "/user", "/share")
+        assert plain.len() == 32 * 32 * 4 && plain == pixels(Icon.Rocket.svg(), 32, 32)
+        std.sys.Fs.make_dir_all("/share/pics")?
+        std.sys.Fs.make_dir_all("/user/pics")?
+        let red = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\" fill=\"#ff0000\"/></svg>"
+        std.sys.Fs.write("/share/pics/rocketlauncher.svg", std.bytes.of_str(red))?
+        let real = icon_pixels(.Rocket, 32, "/user", "/share")
+        assert real[0] == 255 && real[1] == 0 && real[3] == 255
+        // The player's own picture wins, as in the game.
+        std.sys.Fs.write("/user/pics/rocketlauncher.svg", std.bytes.of_str(red.replace("#ff0000", "#00ff00")))?
+        assert icon_pixels(.Rocket, 32, "/user", "/share")[1] == 255
+        // A broken or empty file falls through.
+        std.sys.Fs.write("/user/pics/rocketlauncher.svg", std.bytes.of_str("not svg"))?
+        assert icon_pixels(.Rocket, 32, "/user", "/share") == real
+        std.sys.Fs.write("/share/pics/rocketlauncher.svg", std.bytes.of_str(""))?
+        assert icon_pixels(.Rocket, 32, "/user", "/share") == plain
+    }
+    for i in ICONS { assert !i.pic().is_empty() && !pixels(i.svg(), 16, 16).is_empty() }
 }

@@ -14,6 +14,11 @@ pub fn quetoo_dir(home: str) -> str {
     std.path.join(home, "Library/Application Support/WickedOldGames/Quetoo/default")
 }
 
+/// The downloaded game data in a home directory, which holds the stock icons.
+pub fn quetoo_share(home: str) -> str {
+    std.path.join(home, "Library/Application Support/WickedOldGames/Quetoo/share/default")
+}
+
 pub fn pack_dir(root: str, name: str) -> str { std.path.join(root, "ui/hud/$name") }
 
 pub fn hud_command(name: str) -> str { "set cg_hud default; set cg_hud $name" }

@@ -54,6 +54,18 @@ pub enum Msg {
     SetBackdrop(Backdrop)
     SetScene(Scene)
     SetScreen(u64)
+    /// The pointer went down on a widget, moved by so many HUD pixels, and let go.
+    Grab(Element)
+    Drag { dx: i64, dy: i64 }
+    Drop
+    CancelDrag
+    /// An arrow key: one pixel, or one grid step.
+    Nudge { dx: i64, dy: i64, far: bool }
+    Anchor { down: u64, across: u64 }
+    Wide(bool)
+    ShowGrid(bool)
+    Snap(bool)
+    GridSize(u64)
     PickShape(Shape)
     SetDim { dim: Dim, value: f32 }
     Tint(Rgba)
@@ -87,7 +99,14 @@ pub struct Pictures {
     pub inset: ui.ImageId = ui.ImageId.none()
 }
 
-pub const SCREENS: [(i64, i64); 4] = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)]
+/// Screen sizes in HUD pixels, which on a Retina display are points.
+pub const SCREENS: [(i64, i64); 5] = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)]
+
+pub const GRIDS: [i64; 4] = [4, 8, 16, 32]
+
+/// A widget being dragged. `place` is its positioning view, once the drag has really begun.
+@derive(Copy, Eq, Show)
+pub struct Dragging { pub element: Element, pub picked: Element, pub place: u64 = NONE, pub from: Spot = Spot {}, pub wide: bool = false }
 
 pub const ZOOMS: [f32; 3] = [1.0, 4.0, 10.0]
 
@@ -98,7 +117,7 @@ pub struct State {
     /// The installed pack being edited: installing over it needs no confirmation.
     pub opened: str = ""
     pub source: str = "Quetoo Default"
-    pub element: Element = .Vitals
+    pub element: Element = .Health
     pub part: u64 = 0
     pub split: bool = false
     pub color_open: str = ""
@@ -113,6 +132,11 @@ pub struct State {
     /// The slot this session already wrote, or opened.
     pub own_slot: u64 = 0
     pub zoom: u64 = 2
+    pub grid: bool = false
+    pub snap: bool = false
+    /// An index into `GRIDS`.
+    pub grid_size: u64 = 1
+    pub drag: Option<Dragging> = .None
     pub menu: Menu = .None
     pub dialog: Dialog = .None
     pub copied: bool = false
@@ -150,6 +174,55 @@ pub fn State.current(s: State) -> Option<Part> {
 pub fn State.refresh(mut s: State) {
     let (w, h) = SCREENS[s.screen]
     s.stage = arrange(s.work.doc.tree, s.work.doc.sheet, s.fonts, s.scene, w, h)
+}
+
+/// The screen the preview lays the HUD out on.
+pub fn State.canvas(s: State) -> Screen {
+    let (w, h) = SCREENS[s.screen]
+    Screen { fonts: s.fonts.clone(), scene: s.scene, w, h }
+}
+
+pub fn State.step(s: State) -> i64 { GRIDS[s.grid_size] }
+
+/// What the pointer moves when it goes down on `e`: the picked group, when `e` belongs to it.
+priv fn State.grabbed(s: State, e: Element) -> Element {
+    if e.group() is .Some(g) && g == s.element { g } else { e }
+}
+
+/// Follows the pointer. The first movement lifts the widget and starts one undo step.
+priv fn State.drag_to(mut s: State, dx: i64, dy: i64) {
+    let .Some(d) = s.drag else { return }
+    let c = s.canvas()
+    if d.place == NONE {
+        if dx == 0 && dy == 0 { return }
+        s.mark("")
+        let .Some(place) = s.work.doc.lift(c, d.element) else {
+            s.drag = .None
+            return
+        }
+        let .Some(from) = c.lay(s.work.doc).spot(place) else {
+            s.drag = .None
+            return
+        }
+        d.place = place
+        d.from = from
+        let st = c.lay(s.work.doc)
+        d.wide = st.of_source(place) is .Some(i) && st.nodes[i].look.mask_w
+        s.drag = .Some(d)
+    }
+    let grid = if s.snap { s.step() } else { 1 }
+    // A full-width row stays centred under the mouse. Arrow keys can still shift it.
+    s.work.doc.move_to(c, d.place, if d.wide { d.from.x } else { snapped(d.from.x + dx, grid) }, snapped(d.from.y + dy, grid))
+}
+
+/// Moves the picked widget by an exact distance. A run of presses is one undo step.
+priv fn State.nudge(mut s: State, dx: i64, dy: i64) {
+    let c = s.canvas()
+    if !s.element.movable() || s.work.doc.frame_of(s.stage, s.element) is .None { return }
+    s.mark("nudge ${s.element.title()}")
+    let .Some(place) = s.work.doc.lift(c, s.element) else { return }
+    let .Some(now) = c.lay(s.work.doc).spot(place) else { return }
+    s.work.doc.move_to(c, place, now.x + dx, now.y + dy)
 }
 
 /// The resolved properties of a part, or what its own rule says for parts that span widgets.
@@ -294,9 +367,53 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetBackdrop(b) => s.backdrop = b
         .SetScene(c) => s.scene = c
         .SetScreen(i) => {
-            s.screen = std.num.min<u64>(i, 3)
+            s.screen = std.num.min<u64>(i, SCREENS.len() - 1)
             s.menu = .None
         }
+        .Grab(e) => {
+            let element = s.grabbed(e)
+            if element != s.element {
+                s.element = element
+                s.part = 0
+                s.split = false
+            }
+            s.color_open = ""
+            s.menu = .None
+            s.last_edit = ""
+            s.drag = .Some(Dragging { element, picked: e })
+        }
+        .Drag { dx, dy } => s.drag_to(dx, dy)
+        .Drop => {
+            if s.drag is .Some(d) && d.place == NONE && d.picked != s.element {
+                // A click, not a drag: pick the widget inside the group.
+                s.element = d.picked
+                s.part = 0
+            }
+            s.drag = .None
+            s.last_edit = ""
+        }
+        .CancelDrag => {
+            if s.drag is .Some(d) && d.place != NONE {
+                s.swap_history(true)
+                s.redo = []
+            }
+            s.drag = .None
+        }
+        .Nudge { dx, dy, far } => {
+            let by = if far { s.step() } else { 1 }
+            if s.mode == .Hud && s.dialog == .None && s.menu == .None { s.nudge(dx * by, dy * by) }
+        }
+        .Anchor { down, across } => {
+            s.mark("")
+            s.work.doc.anchor(s.canvas(), s.element, down, across)
+        }
+        .Wide(yes) => {
+            s.mark("")
+            s.work.doc.set_wide(s.canvas(), s.element, yes)
+        }
+        .ShowGrid(yes) => s.grid = yes
+        .Snap(yes) => s.snap = yes
+        .GridSize(i) => s.grid_size = std.num.min<u64>(i, GRIDS.len() - 1)
         .PickShape(shape) => {
             if shape != s.work.cross.shape {
                 s.mark("")

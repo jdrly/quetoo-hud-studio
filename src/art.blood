@@ -1,4 +1,4 @@
-/// Original pictograms and preview backdrops, drawn as SVG. No game artwork is bundled.
+/// Preview pictures: the game's own icons when Quetoo is installed, and plain stand-ins when it isn't.
 namespace hud_studio
 
 @derive(Copy, Eq, Show)
@@ -15,70 +15,93 @@ pub fn Backdrop.title(b: Backdrop) -> str {
     }
 }
 
-/// The colours of one backdrop.
-priv struct Palette { wall: str, shade: str, floor: str, ceiling: str, back: str, seam: str, strip: str }
-
-/// A corridor seen down its middle: five planes, floor seams and light strips, from one palette.
-priv fn corridor(p: Palette) -> str {
-    let out = "<rect width=\"1280\" height=\"720\" fill=\"${p.wall}\"/>"
-    out.push("<path d=\"M0 0 L1280 0 L800 260 L480 260 Z\" fill=\"${p.ceiling}\"/>")
-    out.push("<path d=\"M0 720 L1280 720 L800 450 L480 450 Z\" fill=\"${p.floor}\"/>")
-    out.push("<path d=\"M1280 0 L1280 720 L800 450 L800 260 Z\" fill=\"${p.shade}\"/>")
-    out.push("<rect x=\"480\" y=\"260\" width=\"320\" height=\"190\" fill=\"${p.back}\"/>")
-    out.push("<path d=\"M300 720 L560 450 M980 720 L720 450 M640 720 L640 450\" stroke=\"${p.seam}\" stroke-width=\"3\" fill=\"none\"/>")
-    out.push("<path d=\"M150 635 L1130 635 M290 557 L990 557 M390 501 L890 501\" stroke=\"${p.seam}\" stroke-width=\"3\" fill=\"none\"/>")
-    out.push("<path d=\"M0 170 L480 310 M0 500 L480 400 M1280 170 L800 310 M1280 500 L800 400\" stroke=\"${p.seam}\" stroke-width=\"4\" fill=\"none\"/>")
-    out.push("<path d=\"M300 40 L352 40 L420 130 L385 130 Z M980 40 L928 40 L860 130 L895 130 Z\" fill=\"${p.strip}\"/>")
-    out.push("<rect x=\"580\" y=\"320\" width=\"120\" height=\"130\" fill=\"${p.shade}\"/>")
-    out
-}
-
-/// A player in the bright green shell most servers force on enemies, standing on the crosshair.
-priv const ENEMY: str = """
-<path d="M588 246 L692 246 L716 300 L704 420 L672 420 L672 560 L646 560 L640 440 L634 560 L608 560 L608 420 L576 420 L564 300 Z" fill="#23f51b"/>
-<rect x="612" y="180" width="56" height="58" rx="14" fill="#35ff2a"/>
-<path d="M608 420 L634 420 L634 560 L608 560 Z M564 300 L588 246 L600 300 L596 420 L576 420 Z" fill="#17c911"/>
-<rect x="620" y="198" width="40" height="14" fill="#0c5a09"/>
-<path d="M690 330 L800 316 L800 336 L694 356 Z" fill="#2b2f33"/>
-"""
-
-pub fn Backdrop.svg(b: Backdrop) -> str {
-    let body = match b {
-        .Dark => corridor(Palette { wall: "#14181d", shade: "#0f1317", floor: "#1b2026", ceiling: "#0b0e11", back: "#0a0c0f", seam: "#232a31", strip: "#3c4a55" })
-        .Arena => corridor(Palette { wall: "#5b4a3c", shade: "#4a3b30", floor: "#6e5b48", ceiling: "#33302f", back: "#2a2624", seam: "#3d3128", strip: "#c99a5a" })
-        .Bright => corridor(Palette { wall: "#c9d3da", shade: "#b3c0c9", floor: "#dbe2e6", ceiling: "#e9f1f6", back: "#a9cbe6", seam: "#a5b2bb", strip: "#ffffff" })
-        .Enemy => "${corridor(Palette { wall: "#4c5359", shade: "#3f464c", floor: "#5c646a", ceiling: "#2b3035", back: "#23272b", seam: "#363d43", strip: "#dfe9f2" })}$ENEMY"
+/// The file in `assets/scenes`: real frames from the game.
+pub fn Backdrop.file(b: Backdrop) -> str {
+    match b {
+        .Dark => "dark.jpg"
+        .Arena => "arena.jpg"
+        .Bright => "bright.jpg"
+        .Enemy => "enemy.jpg"
     }
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"720\" viewBox=\"0 0 1280 720\">$body</svg>"
 }
 
-pub const ICONS: [Icon; 14] = [
-    .Health, .Armor, .Ammo, .Quad, .Shield, .Ghost, .Mega, .Blaster, .Shotgun, .Machinegun, .Grenade, .Rocket, .Lightning, .Railgun,
+pub const ICONS: [Icon; 19] = [
+    .Mega, .Health, .HealthLow, .Armor, .ArmorLow, .Quad, .Shield, .Ghost, .Blaster, .Shotgun, .SuperShotgun, .Machinegun,
+    .HandGrenade, .Grenade, .Rocket, .Hyperblaster, .Lightning, .Railgun, .Bfg,
 ]
 
 pub fn icon_index(i: Icon) -> Option<u64> {
-    for k in 0..14u64 { if ICONS[k] == i { return .Some(k) } }
+    for k in 0..19u64 { if ICONS[k] == i { return .Some(k) } }
     .None
+}
+
+/// The picture's name in Quetoo's `pics` folder.
+pub fn Icon.pic(i: Icon) -> str {
+    match i {
+        .None => ""
+        .Mega => "health_mega"
+        .Health => "health"
+        .HealthLow => "health_large"
+        .Armor => "armor_body"
+        .ArmorLow => "armor_jacket"
+        .Quad => "quad"
+        .Shield => "invulnerability"
+        .Ghost => "invisibility"
+        .Blaster => "blaster"
+        .Shotgun => "shotgun"
+        .SuperShotgun => "supershotgun"
+        .Machinegun => "machinegun"
+        .HandGrenade => "handgrenade"
+        .Grenade => "grenadelauncher"
+        .Rocket => "rocketlauncher"
+        .Hyperblaster => "hyperblaster"
+        .Lightning => "lightning"
+        .Railgun => "railgun"
+        .Bfg => "bfg"
+    }
+}
+
+/// Quetoo's own drawing of an icon as RGBA pixels, `side` long. The player's pictures come before the
+/// installed game's, as in the game, and a missing or broken file falls back to the stand-in.
+pub fn icon_pixels(i: Icon, side: u64, user: str, share: str) -> Vec<u8> needs { std.sys.Fs } {
+    for dir in [user.clone(), share.clone()] {
+        let path = std.path.join(dir, "pics/${i.pic()}.svg")
+        if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { continue }
+        let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, 1048576)
+        if bytes is .Some(b) {
+            let shot: Option<svg.Surface> = try svg.render(b, side, side)
+            if shot is .Some(p) && seen(p.pixels) { return p.pixels.clone() }
+        }
+    }
+    pixels(i.svg(), side, side)
+}
+
+priv fn seen(px: Vec<u8>) -> bool {
+    let i: u64 = 3
+    while i < px.len() {
+        if px[i] != 0 { return true }
+        i += 4
+    }
+    false
 }
 
 /// A 64 by 64 stand-in for one of Quetoo's item icons.
 pub fn Icon.svg(i: Icon) -> str {
     let body = match i {
         .None => ""
-        .Health => "<rect x=\"8\" y=\"8\" width=\"48\" height=\"48\" rx=\"8\" fill=\"#e8eef0\"/><path d=\"M27 16 H37 V27 H48 V37 H37 V48 H27 V37 H16 V27 H27 Z\" fill=\"#d8322c\"/>"
+        .Health | .HealthLow => "<rect x=\"8\" y=\"8\" width=\"48\" height=\"48\" rx=\"8\" fill=\"#e8eef0\"/><path d=\"M27 16 H37 V27 H48 V37 H37 V48 H27 V37 H16 V27 H27 Z\" fill=\"#d8322c\"/>"
         .Mega => "<rect x=\"8\" y=\"8\" width=\"48\" height=\"48\" rx=\"8\" fill=\"#2a6fdb\"/><path d=\"M27 16 H37 V27 H48 V37 H37 V48 H27 V37 H16 V27 H27 Z\" fill=\"#ffffff\"/>"
-        .Armor => "<path d=\"M32 6 L54 14 V32 C54 46 44 54 32 58 C20 54 10 46 10 32 V14 Z\" fill=\"#e2a52b\"/><path d=\"M32 14 L46 19 V32 C46 41 40 47 32 50 Z\" fill=\"#fbd98a\"/>"
-        .Ammo => "<path d=\"M12 24 L17 12 L22 24 V54 H12 Z M27 24 L32 12 L37 24 V54 H27 Z M42 24 L47 12 L52 24 V54 H42 Z\" fill=\"#d8b45a\"/>"
+        .Armor | .ArmorLow => "<path d=\"M32 6 L54 14 V32 C54 46 44 54 32 58 C20 54 10 46 10 32 V14 Z\" fill=\"#e2a52b\"/><path d=\"M32 14 L46 19 V32 C46 41 40 47 32 50 Z\" fill=\"#fbd98a\"/>"
         .Quad => "<circle cx=\"32\" cy=\"32\" r=\"26\" fill=\"#3b5bff\"/><path d=\"M36 10 L18 36 H30 L27 54 L46 27 H34 Z\" fill=\"#ffffff\"/>"
         .Shield => "<circle cx=\"32\" cy=\"32\" r=\"26\" fill=\"#d9402f\"/><path d=\"M32 14 L47 20 V32 C47 42 40 47 32 50 C24 47 17 42 17 32 V20 Z\" fill=\"#ffffff\"/>"
         .Ghost => "<circle cx=\"32\" cy=\"32\" r=\"26\" fill=\"#7a53c9\"/><path d=\"M18 48 V29 C18 12 46 12 46 29 V48 L39 42 L32 48 L25 42 Z\" fill=\"#ffffff\"/>"
         .Blaster => "<path d=\"M8 26 H44 L56 30 V36 H34 L30 48 H20 L22 36 H8 Z\" fill=\"#d5dde2\"/><rect x=\"36\" y=\"20\" width=\"12\" height=\"6\" fill=\"#ff9d2e\"/>"
-        .Shotgun => "<path d=\"M4 24 H60 V29 H4 Z M4 31 H52 V36 H28 L20 46 H6 L12 36 H4 Z\" fill=\"#d5dde2\"/><rect x=\"34\" y=\"38\" width=\"14\" height=\"5\" fill=\"#b3743a\"/>"
-        .Machinegun => "<path d=\"M4 26 H60 V31 H46 V37 H38 L41 52 H32 L28 37 H18 L14 46 H4 Z\" fill=\"#d5dde2\"/><rect x=\"20\" y=\"20\" width=\"16\" height=\"5\" fill=\"#8fc7dc\"/>"
-        .Grenade => "<path d=\"M4 26 H34 V38 H22 L18 50 H8 L11 38 H4 Z\" fill=\"#d5dde2\"/><circle cx=\"46\" cy=\"32\" r=\"12\" fill=\"#5fae4a\"/>"
+        .Shotgun | .SuperShotgun => "<path d=\"M4 24 H60 V29 H4 Z M4 31 H52 V36 H28 L20 46 H6 L12 36 H4 Z\" fill=\"#d5dde2\"/><rect x=\"34\" y=\"38\" width=\"14\" height=\"5\" fill=\"#b3743a\"/>"
+        .Machinegun | .Hyperblaster => "<path d=\"M4 26 H60 V31 H46 V37 H38 L41 52 H32 L28 37 H18 L14 46 H4 Z\" fill=\"#d5dde2\"/><rect x=\"20\" y=\"20\" width=\"16\" height=\"5\" fill=\"#8fc7dc\"/>"
+        .Grenade | .HandGrenade => "<path d=\"M4 26 H34 V38 H22 L18 50 H8 L11 38 H4 Z\" fill=\"#d5dde2\"/><circle cx=\"46\" cy=\"32\" r=\"12\" fill=\"#5fae4a\"/>"
         .Rocket => "<path d=\"M4 22 H46 V42 H30 L26 54 H16 L19 42 H4 Z\" fill=\"#d5dde2\"/><path d=\"M46 20 L60 32 L46 44 Z\" fill=\"#e2432f\"/>"
         .Lightning => "<path d=\"M4 26 H34 V38 H22 L18 50 H8 L11 38 H4 Z\" fill=\"#d5dde2\"/><path d=\"M36 30 L46 18 L45 28 H60 L47 46 L49 34 H36 Z\" fill=\"#7fd4ff\"/>"
-        .Railgun => "<path d=\"M2 28 H62 V34 H44 V40 H26 L21 50 H10 L14 40 H2 Z\" fill=\"#d5dde2\"/><path d=\"M24 22 H56 V26 H24 Z\" fill=\"#45e08a\"/>"
+        .Railgun | .Bfg => "<path d=\"M2 28 H62 V34 H44 V40 H26 L21 50 H10 L14 40 H2 Z\" fill=\"#d5dde2\"/><path d=\"M24 22 H56 V26 H24 Z\" fill=\"#45e08a\"/>"
     }
     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">$body</svg>"
 }

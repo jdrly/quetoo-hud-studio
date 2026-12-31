@@ -507,3 +507,131 @@ test "bundled fonts have the metrics the layout needs, and only real fonts insta
         }
     }
 }
+
+priv fn on_screen(w: i64, h: i64) -> Screen { Screen { fonts: fallback_fonts(), scene: .TeamGame, w, h } }
+
+test "every entry moves to the exact pixel asked for, looks the same, and stays valid" {
+    for p in ALL_PRESETS {
+        for e in ELEMENTS {
+            if !e.movable() { continue }
+            let c = on_screen(1920, 1080)
+            let d = p.doc()
+            let st = c.lay(d)
+            let .Some(before) = d.frame_of(st, e) else { assert false; return }
+            let .Some(place) = d.lift(c, e) else { assert false; return }
+            // Lifting alone moves nothing and changes no look.
+            let lifted = c.lay(d)
+            assert d.frame_of(lifted, e) == .Some(before)
+            let .Some(old) = st.of_source(d.members(e)[0]) else { assert false; return }
+            let .Some(new) = lifted.of_source(d.members(e)[0]) else { assert false; return }
+            let was = family_of(st, old)
+            let is_now = family_of(lifted, new)
+            assert was.len() == is_now.len()
+            for i in 1..was.len() {
+                let a = st.nodes[was[i]].look
+                let b = lifted.nodes[is_now[i]].look
+                assert a.size == b.size && a.family == b.family && a.color == b.color && a.bg == b.bg && a.hidden == b.hidden
+            }
+            let .Some(held) = lifted.spot(place) else { assert false; return }
+            // Odd and even targets near every edge and the middle.
+            for (x, y) in [(0i64, 0i64), (3, 7), (601, 333), (960 - held.w / 2, 540), (1919 - held.w, 1080 - held.h), (1920 - held.w, 11)] {
+                d.move_to(c, place, x, y)
+                let .Some(at) = c.lay(d).spot(place) else { assert false; return }
+                let wide = c.lay(d).of_source(place) is .Some(i) && c.lay(d).nodes[i].look.mask_w
+                assert at.y == std.num.min<i64>(y, 1080 - held.h) && (at.x == x || wide) && at.w == held.w && at.h == held.h
+                let issues = check_pack("a", pack_files("a", d))
+                for i in issues { dbg("${p.title()} ${e.title()}: ${i.text}") }
+                assert issues.is_empty()
+            }
+            // Off-screen targets stop at the edge.
+            d.move_to(c, place, -500, 9000)
+            let .Some(end) = c.lay(d).spot(place) else { assert false; return }
+            assert (end.x == 0 || end.w > 1700) && end.y == 1080 - end.h
+        }
+    }
+}
+
+test "a moved widget keeps its distance from the nearest edge at every resolution" {
+    let small = on_screen(1920, 1080)
+    let d = Preset.Default.doc()
+    let .Some(place) = d.lift(small, .Pickup) else { assert false; return }
+    let .Some(s) = small.lay(d).spot(place) else { assert false; return }
+    d.move_to(small, place, 1920 - s.w - 45, 1080 - s.h - 77)
+    let big = on_screen(3840, 2160)
+    let .Some(b) = big.lay(d).spot(place) else { assert false; return }
+    assert b.x + b.w == 3840 - 45 && b.y + b.h == 2160 - 77
+}
+
+test "taking one vital out leaves the others where they are" {
+    let c = on_screen(1920, 1080)
+    let d = Preset.Default.doc()
+    let st = c.lay(d)
+    let .Some(place) = d.lift(c, .Ammo) else { assert false; return }
+    d.move_to(c, place, 100, 100)
+    let after = c.lay(d)
+    assert d.frame_of(after, .Health) == d.frame_of(st, .Health) && d.frame_of(after, .Armor) == d.frame_of(st, .Armor)
+    // Neighbours stay put for every entry that can leave a group.
+    for p in ALL_PRESETS {
+        for e in ELEMENTS {
+            if !e.movable() || e == .Vitals || e == .Scores || e == .TeamScores { continue }
+            let base = p.doc()
+            let first = c.lay(base)
+            let next = p.doc()
+            let .Some(g) = grip(next, first, e) else { assert false; return }
+            if g is .Whole(_) { continue }
+            let .Some(spot) = next.lift(c, e) else { assert false; return }
+            next.move_to(c, spot, 500, 500)
+            for o in ELEMENTS {
+                if o == e || o.group() == .Some(e) || o == .Vitals || o == .Scores { continue }
+                if next.frame_of(c.lay(next), o) != base.frame_of(first, o) { dbg("${p.title()} ${e.title()} moved ${o.title()}") }
+                assert next.frame_of(c.lay(next), o) == base.frame_of(first, o)
+            }
+            assert check_pack("a", pack_files("a", next)).is_empty()
+        }
+    }
+    // Chrome's vitals share one card, so the card moves instead.
+    let e = Preset.Chrome.doc()
+    let was = c.lay(e)
+    let .Some(card) = e.lift(c, .Health) else { assert false; return }
+    e.move_to(c, card, 500, 500)
+    let now = c.lay(e)
+    let .Some(h0) = e.frame_of(was, .Health) else { assert false; return }
+    let .Some(h1) = e.frame_of(now, .Health) else { assert false; return }
+    let .Some(a0) = e.frame_of(was, .Armor) else { assert false; return }
+    let .Some(a1) = e.frame_of(now, .Armor) else { assert false; return }
+    assert a1.x - h1.x == a0.x - h0.x && h1 != h0
+}
+
+test "anchors and width put a moved group against the screen edge" {
+    let c = on_screen(1920, 1080)
+    let d = Preset.Default.doc()
+    d.anchor(c, .WeaponBar, 1, 1)
+    let .Some(w) = d.frame_of(c.lay(d), .WeaponBar) else { assert false; return }
+    assert w.x == 32 && w.y == 32 && d.anchored(c.lay(d), .WeaponBar) == (1, 1)
+    d.set_wide(c, .Vitals, false)
+    let .Some(narrow) = d.frame_of(c.lay(d), .Vitals) else { assert false; return }
+    assert narrow.w < 900 && narrow.y + narrow.h == 1048
+    d.set_wide(c, .Vitals, true)
+    let .Some(full) = d.frame_of(c.lay(d), .Vitals) else { assert false; return }
+    assert full.x == 32 && full.w == 1856
+    assert check_pack("a", pack_files("a", d)).is_empty()
+}
+
+test "a moved widget comes back in its new place after being hidden and reopened" {
+    let c = on_screen(1920, 1080)
+    for p in ALL_PRESETS {
+        for e in ELEMENTS {
+            if !e.movable() { continue }
+            let d = p.doc()
+            let .Some(place) = d.lift(c, e) else { assert false; return }
+            d.move_to(c, place, 300, 400)
+            let want = d.frame_of(c.lay(d), e)
+            assert emit_tree(reopen(d).tree) == emit_tree(d.tree)
+            d.show(e, false)
+            let back = reopen(d)
+            back.show(e, true)
+            if back.frame_of(c.lay(back), e) != want { dbg("${p.title()} ${e.title()}") }
+            assert back.frame_of(c.lay(back), e) == want
+        }
+    }
+}

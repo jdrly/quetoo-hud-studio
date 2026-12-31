@@ -2,29 +2,28 @@
 namespace hud_studio
 
 priv const LABEL_W: f32 = 76.0
-priv const VALUE_W: f32 = 40.0
+priv const VALUE_W: f32 = 38.0
 pub const PANEL_W: f32 = 316.0
-priv const PAD: f32 = 16.0
 /// What is left for a row inside the panel's padding.
-priv const ROW_W: f32 = 284.0
+priv const ROW_W: f32 = 268.0
 
 priv fn quiet_style(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ui.Theme.dark().muted) })
+    v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(palette().quiet) })
 }
 
 priv fn note(mut v: ui.View<Msg>, key: str, text: str) {
-    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ui.Theme.dark().muted) })
+    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(palette().quiet) })
     v.text(key, text, st)
 }
 
 /// A label, a slider and the value it stands at.
 priv fn slider_row(mut v: ui.View<Msg>, key: str, label: str, value: f32, lo: f32, hi: f32, step: f32, unit: str, send: |f32| -> Msg) {
     let quiet = quiet_style(mut v)
-    let right = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, .Right), color: .Some(ui.Theme.dark().text) })
+    let right = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, .Right), color: .Some(palette().text) })
     v.row(key, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
         v.text_box("label", label, .Fixed { pt: LABEL_W }, .Hug, quiet)
         let spec = ui.kit.SliderSpec { min: lo, max: hi, step, width: ROW_W - LABEL_W - VALUE_W - 16.0 }
-        ui.kit.slider(mut v, "slider", label, value, spec, .Dark) { f => send(f) }
+        slider(mut v, "slider", label, value, spec) { f => send(f) }
         v.text_box("value", "${std.f32.round(value).to_i64()}$unit", .Fixed { pt: VALUE_W }, .Hug, right)
     }
 }
@@ -39,59 +38,31 @@ priv fn choice_row(mut v: ui.View<Msg>, key: str, label: str, names: [str], choi
     let quiet = quiet_style(mut v)
     v.row(key, ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
         v.text_box("label", label, .Fixed { pt: LABEL_W }, .Hug, quiet)
-        ui.kit.segments(mut v, "pick", names, choice, ROW_W - LABEL_W - 8.0, .Dark) { i => send(i) }
+        segments(mut v, "pick", label, names, choice, .Some(ROW_W - LABEL_W - 8.0)) { i => send(i) }
     }
 }
 
-/// A label with a switch on the row's right edge. The kit's own switch insets its label.
-priv fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
-    let t = ui.Theme.dark()
-    v.stack(key, ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
-        let row = v.style(ui.Style {
-            font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted), hover_color: .Some(t.text), bg: .Some(ui.Color.clear()),
-            pad: ui.Insets { left: 0.0, top: 7.0, right: 48.0, bottom: 7.0 },
-        })
-        v.button_box("action", label, .Fill, .Fill, row, move msg)
-        v.describe_switch(on)
-        v.row("track", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
-            v.decorative()
-            let track = v.style(ui.Style { bg: .Some(if on { t.accent } else { t.subtle }), radius: 9.0, pad: ui.Insets.all(2.0) })
-            let thumb = v.style(ui.Style { bg: .Some(t.text), radius: 7.0 })
-            v.row("t", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 }, justify: if on { .End } else { .Start }, style: track }) { mut v =>
-                v.rect("k", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: thumb })
-            }
-        }
-    }
-}
-
-priv fn field_look(mut v: ui.View<Msg>, bad: bool) -> ui.StyleId {
-    let t = ui.Theme.dark()
-    v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR), bg: .Some(t.bg), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(8.0, 6.0),
-        border: .Some(if bad { WARN_INK } else { t.subtle }), color: .Some(t.text),
-    })
-}
-
-pub const WARN_INK: ui.Color = ui.Color { r: 0.95, g: 0.31, b: 0.28, a: 1.0 }
-
+/// A titled group of rows on one raised surface.
 priv fn section(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-        let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(ui.Theme.dark().text) })
+    let p = palette()
+    v.col(key, ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
+        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p.quiet), pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 } })
         v.text("title", title, st)
         v.describe_heading()
-        body(mut v)
+        let card = v.style(ui.Style { bg: .Some(p.group), radius: 10.0, pad: ui.Insets.xy(12.0, 8.0) })
+        v.col("rows", ui.Box { h: .Hug, gap: 6.0, style: card }) { mut v => body(mut v) }
     }
 }
 
 /// A swatch and hex field, and the channel sliders once the swatch is clicked.
 priv fn color_rows(mut v: ui.View<Msg>, s: State, key: str, label: str, value: Rgba, open: bool, move toggle: Msg, send: |Rgba| -> Msg) {
-    let t = ui.Theme.dark()
+    let t = palette()
     let quiet = quiet_style(mut v)
     v.col(key, ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
         v.row("row", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
             v.text_box("label", label, .Fixed { pt: LABEL_W }, .Hug, quiet)
             let swatch = v.style(ui.Style {
-                bg: .Some(ink(value)), border_w: if open { 2.0 } else { 1.0 }, border: .Some(if open { t.text } else { t.subtle }),
+                bg: .Some(ink(value)), border_w: if open { 2.0 } else { 1.0 }, border: .Some(if open { t.text } else { t.edge }),
                 hover_border: .Some(t.text), radius: 6.0,
             })
             v.button_box("swatch", "", .Fixed { pt: 44.0 }, .Fixed { pt: 28.0 }, swatch, move toggle)
@@ -118,27 +89,36 @@ priv fn color_of(mut v: ui.View<Msg>, s: State, name: str, label: str, value: Rg
 priv const DOWN: [str; 3] = ["top", "middle", "bottom"]
 priv const ACROSS: [str; 3] = ["left", "center", "right"]
 
-/// The nine screen anchors, laid out like the screen.
-priv fn anchor_grid(mut v: ui.View<Msg>, k: Look) {
-    let t = ui.Theme.dark()
+/// Where the widget sits: nine anchors laid out like the screen. Dragging does the rest.
+priv fn position_section(mut v: ui.View<Msg>, s: State) {
+    let t = palette()
     let quiet = quiet_style(mut v)
-    let on = v.style(ui.Style { bg: .Some(t.accent), radius: 4.0, border_w: 1.0, border: .Some(t.accent) })
-    let off = v.style(ui.Style { bg: .Some(t.bg), radius: 4.0, border_w: 1.0, border: .Some(t.subtle), hover_bg: .Some(t.border) })
-    v.row("anchor", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-        v.text_box("label", "Anchor", .Fixed { pt: LABEL_W }, .Hug, quiet)
-        v.col("grid", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
-            for y in 0..3u64 {
-                v.row_ix(y, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
-                    for x in 0..3u64 {
-                        // Along a full-width bar the horizontal half is unset; the middle cell stands for it.
-                        let here = k.down == y + 1 && (k.across == x + 1 || (k.across == 0 && x == 1))
-                        let value = "${DOWN[y]}-${ACROSS[x]}"
-                        v.button_box(ACROSS[x], "", .Fixed { pt: 40.0 }, .Fixed { pt: 26.0 }, if here { on } else { off }, .Set { name: "alignment", value: value.clone() })
-                        v.describe_label(value)
-                        if here { v.describe(ui.SELECTED, "") }
+    let (down, across) = s.work.doc.anchored(s.stage, s.element)
+    let on = v.style(ui.Style { bg: .Some(t.accent), radius: 5.0 })
+    let off = v.style(ui.Style { bg: .Some(t.raised), radius: 5.0, hover_bg: .Some(t.edge) })
+    section(mut v, "position", "Position") { mut v =>
+        v.row("anchor", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("label", "Anchor", .Fixed { pt: LABEL_W }, .Hug, quiet)
+            v.col("grid", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                for y in 0..3u64 {
+                    v.row_ix(y, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                        for x in 0..3u64 {
+                            // Along a full-width bar the horizontal half is unset; the middle cell stands for it.
+                            let here = down == y + 1 && (across == x + 1 || (across == 0 && x == 1))
+                            v.button_box(ACROSS[x], "", .Fixed { pt: 40.0 }, .Fixed { pt: 22.0 }, if here { on } else { off }, .Anchor { down: y + 1, across: x + 1 })
+                            v.describe_label("${DOWN[y]}-${ACROSS[x]}")
+                            if here { v.describe(ui.SELECTED, "") }
+                        }
                     }
                 }
             }
+        }
+        if s.element == .Vitals || s.element == .Scores {
+            let wide = match s.stage.of_source(s.work.doc.members(s.element)[0]) {
+                .Some(i) => s.stage.nodes[i].look.mask_w
+                .None => false
+            }
+            switch_row(mut v, "wide", "Fill the screen width", wide, .Wide(!wide))
         }
     }
 }
@@ -151,25 +131,19 @@ priv fn parent_axis(s: State, p: Part) -> Option<bool> {
     .Some(s.stage.nodes[up].look.sideways)
 }
 
-priv fn alignment_rows(mut v: ui.View<Msg>, s: State, p: Part, k: Look) {
-    match parent_axis(s, p) {
-        .Some(sideways) => {
-            let names = if sideways { ["Top", "Middle", "Bottom"] } else { ["Left", "Center", "Right"] }
-            let at = if sideways { k.down } else { k.across }
-            choice_row(mut v, "align", "Align", names, if at == 0 { 0 } else { at - 1 }) { i =>
-                .Set { name: "alignment", value: if sideways { DOWN[i].clone() } else { ACROSS[i].clone() } }
-            }
-        }
-        .None => anchor_grid(mut v, k)
+/// How a widget lines up inside the row or column that holds it.
+priv fn alignment_row(mut v: ui.View<Msg>, s: State, p: Part, k: Look) {
+    let .Some(sideways) = parent_axis(s, p) else { return }
+    let names = if sideways { ["Top", "Middle", "Bottom"] } else { ["Left", "Center", "Right"] }
+    let at = if sideways { k.down } else { k.across }
+    choice_row(mut v, "align", "Align", names, if at == 0 { 0 } else { at - 1 }) { i =>
+        .Set { name: "alignment", value: if sideways { DOWN[i].clone() } else { ACROSS[i].clone() } }
     }
 }
 
 priv fn layout_section(mut v: ui.View<Msg>, s: State, p: Part, k: Look) {
     section(mut v, "layout", "Layout") { mut v =>
-        if s.element != .Screen { alignment_rows(mut v, s, p, k) }
-        if p.anchor && p.kind == .Stack {
-            switch_row(mut v, "wide", "Fill the screen width", k.mask_w, .Set { name: "autoresizing-mask", value: if k.mask_w { "contain" } else { "contain | width" } })
-        }
+        if s.element != .Screen { alignment_row(mut v, s, p, k) }
         if p.kind == .Stack {
             choice_row(mut v, "axis", "Direction", ["Column", "Row"], if k.sideways { 1 } else { 0 }) { i =>
                 .Set { name: "axis", value: if i == 1 { "horizontal" } else { "vertical" } }
@@ -251,7 +225,7 @@ priv fn text_section(mut v: ui.View<Msg>, s: State, p: Part, k: Look) {
         if p.locked { locked_color(mut v, s) } else { color_of(mut v, s, "color", "Color", k.color) }
     }
     if s.element == .AllText {
-        ui.kit.button(mut v, "fonts", "Replace a Game Font…", ui.kit.ButtonStyle { fill: true }, .Dark, .Fonts)
+        button(mut v, "fonts", "Replace a Game Font…", .Plain, true, .Fonts)
     }
 }
 
@@ -263,7 +237,7 @@ priv fn locked_color(mut v: ui.View<Msg>, s: State) {
     let stepped = s.element == .Health || s.element == .Armor
     v.row("locked", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
         v.text_box("label", "Color", .Fixed { pt: LABEL_W }, .Hug, quiet)
-        v.system_symbol("lock", "lock.fill", 14.0, 11.0, 1u8, .Color { color: ui.Theme.dark().muted })
+        v.system_symbol("lock", "lock.fill", 14.0, 11.0, 1u8, .Color { color: palette().quiet })
         v.text("who", if team { "Team color" } else { "Set by Quetoo" }, quiet)
     }
     if !team {
@@ -306,23 +280,23 @@ priv fn icon_section(mut v: ui.View<Msg>, k: Look) {
 priv fn weapon_tip(mut v: ui.View<Msg>, s: State) {
     section(mut v, "tip", "Keep It on Screen") { mut v =>
         note(mut v, "why", "Quetoo hides the bar after each switch. Run this in the console, or add it to autoexec.cfg, and it stays from your first switch each life.")
-        command_box(mut v, "cmd", WEAPON_BAR_COMMAND, s.copied && s.dialog == .None, .Secondary)
+        command_box(mut v, "cmd", WEAPON_BAR_COMMAND, s.copied && s.dialog == .None, .Plain)
     }
 }
 
 /// A console command with its Copy button.
-priv fn command_box(mut v: ui.View<Msg>, key: str, command: str, copied: bool, kind: ui.kit.ButtonKind) {
-    let t = ui.Theme.dark()
+priv fn command_box(mut v: ui.View<Msg>, key: str, command: str, copied: bool, look: ButtonLook) {
+    let t = palette()
     v.col(key, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
         let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.text) })
-        let well = v.style(ui.Style { bg: .Some(t.bg), radius: 6.0, border_w: 1.0, border: .Some(t.border), pad: ui.Insets.all(10.0) })
+        let well = v.style(ui.Style { bg: .Some(t.well), radius: 6.0, border_w: 1.0, border: .Some(t.line), pad: ui.Insets.all(10.0) })
         v.col("well", ui.Box { h: .Hug, style: well }) { mut v => v.text("text", command, st) }
-        ui.kit.button(mut v, "copy", if copied { "Copied" } else { "Copy Command" }, ui.kit.ButtonStyle { kind }, .Dark, .Copy(command.clone()))
+        button(mut v, "copy", if copied { "Copied" } else { "Copy Command" }, look, true, .Copy(command.clone()))
     }
 }
 
 priv fn hud_inspector(mut v: ui.View<Msg>, s: State) {
-    let t = ui.Theme.dark()
+    let t = palette()
     let title = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
     let parts = s.parts()
     v.text("title", s.element.title(), title)
@@ -338,9 +312,10 @@ priv fn hud_inspector(mut v: ui.View<Msg>, s: State) {
         part_tabs(mut v, names, at)
     }
     if !s.work.doc.shows(s.element) {
-        ui.kit.button(mut v, "show", "Show ${s.element.title()}", ui.kit.ButtonStyle { fill: true }, .Dark, .Toggle(s.element))
+        button(mut v, "show", "Show ${s.element.title()}", .Plain, true, .Toggle(s.element))
         return
     }
+    if s.element.movable() { position_section(mut v, s) }
     let k = s.look(p)
     match p.kind {
         .Text => text_section(mut v, s, p, k)
@@ -355,9 +330,10 @@ priv fn hud_inspector(mut v: ui.View<Msg>, s: State) {
 
 /// Up to six part names, three to a line.
 priv fn part_tabs(mut v: ui.View<Msg>, names: Vec<str>, at: u64) {
-    let t = ui.Theme.dark()
-    let on = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), bg: .Some(t.border), color: .Some(t.text), radius: 6.0, border_w: 1.0, border: .Some(t.subtle), pad: ui.Insets.xy(4.0, 6.0) })
-    let off = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), bg: .Some(ui.Color.clear()), hover_bg: .Some(t.border), color: .Some(t.muted), radius: 6.0, pad: ui.Insets.xy(4.0, 6.0) })
+    let t = palette()
+    let base = ui.Style { font: label_font(12.0, ui.FACE_MEDIUM), text_trim: .Cap, radius: 6.0, pad: ui.Insets.zero() }
+    let on = v.style(ui.Style { bg: .Some(t.raised), color: .Some(t.text), ..base })
+    let off = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.line), color: .Some(t.quiet), hover_color: .Some(t.text), ..base })
     let per: u64 = if names.len() == 4 { 4 } else { 3 }
     v.col("parts", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
         for y in 0..(names.len() + per - 1) / per {
@@ -365,7 +341,7 @@ priv fn part_tabs(mut v: ui.View<Msg>, names: Vec<str>, at: u64) {
                 for x in 0..per {
                     let i = y * per + x
                     if i >= names.len() { continue }
-                    let w = (ROW_W - 4.0 * (per - 1).to_f32()) / per.to_f32()
+                    let w = (PANEL_W - 24.0 - 4.0 * (per - 1).to_f32()) / per.to_f32()
                     v.button_box(names[i], names[i], .Fixed { pt: w }, .Fixed { pt: 28.0 }, if i == at { on } else { off }, .PickPart(i))
                     if i == at { v.describe(ui.SELECTED, "") }
                 }
@@ -391,7 +367,7 @@ priv fn crosshair_inspector(mut v: ui.View<Msg>, s: State) {
         slider_row(mut v, "l", "Lightness", k.l * 100.0, 0.0, 100.0, 1.0, "%") { f => .Tint(Hsl { h: k.h, s: k.s, l: f / 100.0 }.rgb(s.tint.a)) }
         color_rows(mut v, s, "tint", "Color", s.tint, s.color_open == "tint", .EditColor("tint")) { x => .Tint(x) }
         note(mut v, "why", "The file stays white so Quetoo can tint it. This command sets the color you see here.")
-        command_box(mut v, "cmd", tint_command(s.tint), s.copied && s.dialog == .None, .Secondary)
+        command_box(mut v, "cmd", tint_command(s.tint), s.copied && s.dialog == .None, .Plain)
     }
 }
 

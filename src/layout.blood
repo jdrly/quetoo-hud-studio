@@ -205,7 +205,8 @@ pub fn Look.apply(mut k: Look, name: str, value: str) {
 /// Which pictogram an `ImageView` shows.
 @derive(Copy, Eq, Show)
 pub enum Icon {
-    None, Health, Armor, Ammo, Quad, Shield, Ghost, Mega, Blaster, Shotgun, Machinegun, Grenade, Rocket, Lightning, Railgun
+    None, Mega, Health, HealthLow, Armor, ArmorLow, Quad, Shield, Ghost, Blaster, Shotgun, SuperShotgun, Machinegun,
+    HandGrenade, Grenade, Rocket, Hyperblaster, Lightning, Railgun, Bfg
 }
 
 /// The game state the preview pretends to be in.
@@ -270,15 +271,16 @@ priv fn fill_stat(mut st: Stage, me: u64, n: Node, scene: Scene) {
     let (value, ink, icon) = match stat {
         "armor" => {
             let v: i64 = if scene == .Spawn { 0 } else if low { 20 } else { 100 }
-            (v, vital_ink(v, 50, 25), Icon.Armor)
+            (v, vital_ink(v, 50, 25), if low { Icon.ArmorLow } else { Icon.Armor })
         }
         "ammo" => {
             let v: i64 = if scene == .Spawn { 0 } else if low { 3 } else { 45 }
             (v, vital_ink(v, 0, 10), Icon.Rocket)
         }
         _ => {
-            let v: i64 = if low { 18 } else { 125 }
-            (v, vital_ink(v, 75, 25), Icon.Health)
+            let v: i64 = if low { 18 } else if scene == .Spawn { 100 } else { 125 }
+            // The icons Quetoo picks at these values.
+            (v, vital_ink(v, 75, 25), if low { Icon.HealthLow } else if v > 100 { Icon.Mega } else { Icon.Health })
         }
     }
     st.nodes[me].gone = value <= 0
@@ -346,8 +348,11 @@ priv fn fill_weapon_bar(mut st: Stage, me: u64, scene: Scene) {
     st.nodes[me].gone = scene == .Spawn
     let _ = text_child(mut st, me, "", [], "Rocket Launcher", .None)
     let slots = grow(mut st, me, Live { class: "StackView" })
-    let guns: [Icon; 7] = [.Blaster, .Shotgun, .Machinegun, .Grenade, .Rocket, .Lightning, .Railgun]
-    for i in 0..7u64 {
+    // Every weapon, which is the longest the bar gets.
+    let guns: [Icon; 11] = [
+        .Blaster, .Shotgun, .SuperShotgun, .Machinegun, .HandGrenade, .Grenade, .Rocket, .Hyperblaster, .Lightning, .Railgun, .Bfg,
+    ]
+    for i in 0..11u64 {
         let classes: Vec<str> = ["slot"]
         let held = guns[i] == .Rocket
         if held { classes.push("selected") }

@@ -30,7 +30,7 @@ touch "$DIR/.qhs-verify"
 # Run from elsewhere: the app has to find its fonts in its own bundle, not in the checkout.
 (cd / && "$APP" --user-dir "$DIR" --write-samples)
 
-packs=(qhs-my-hud qhs-my-chrome qhs-compact)
+packs=(qhs-my-hud qhs-my-chrome qhs-compact qhs-moved)
 # `wait` holds the script for one frame.
 frames() { repeat $1 print -r -- wait; }
 {
@@ -75,6 +75,25 @@ shots=("$DIR"/screenshots/*.png(N))
 # Everything printed while the packs and the crosshair load has to be free of complaints.
 if sed -n '/qhs-weapon/,/qhs-done/p' "$log" | grep -iE 'unknown command|warn|error|fail|assert|not found|using the default|ui/hud/.*(missing|invalid)'; then
   die "Quetoo complained while loading the packs: see $log"
+fi
+
+# The moved widgets have to sit where the studio drew them, to the pixel. Colours mark them.
+if whence -p magick >/dev/null; then
+  shot=$shots[-1]
+  read -r pw ph <<< "$(magick identify -format '%w %h' "$shot")"
+  (( pw % 1920 == 0 )) || die "expected a 1920 point wide window, got $pw pixels"
+  k=$(( pw / 1920 ))
+  "$APP" --locate-samples "1920x$(( ph / k ))" | while read -r color x y w h; do
+    # Text sits inside each block, so its outer bounds are the widget's frame.
+    # Look a little around it only: the map has bright colours of its own.
+    left=$(( x > 40 ? (x - 40) * k : 0 )) top=$(( y > 40 ? (y - 40) * k : 0 ))
+    found=$(magick "$shot" -alpha off -crop "$(( (w + 80) * k ))x$(( (h + 80) * k ))+$left+$top" +repage -fuzz 2% -fill black +opaque "#$color" -format '%@' info:)
+    want="$(( w * k ))x$(( h * k ))+$(( x * k - left ))+$(( y * k - top ))"
+    [[ $found == "$want" ]] || die "#$color is at $found, expected $want: see $shot"
+    print -r -- "placed: #$color at $x,$y"
+  done
+else
+  print -r -- "skipped the position check: it needs ImageMagick"
 fi
 print -r -- "ok: Quetoo loaded ${#packs} packs and ch99.svg with no warnings"
 print -r -- "screenshots: $DIR/screenshots"

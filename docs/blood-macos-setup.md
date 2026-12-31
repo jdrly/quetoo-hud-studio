@@ -117,7 +117,11 @@ A scratch program rendered an SVG, encoded and decoded it as PNG, uploaded it an
 - **`ui.run` exposes no window handle,** so it cannot upload images or load fonts, and sets no minimum window size.
   The app uses `ui.app.Runner`: `Runner.font`, a `min` size, and `Runner.with_window` for image uploads and the clipboard.
 - **`on` stays pure.** It queues an `Effect`, and the loop around `Runner.next` carries it out, then calls `invalidate_all`.
-- **The toolbar runs under the traffic lights,** so its first 88 points stay empty.
+- **Let macOS place the traffic lights:** open the window with `Toolbar.Unified { sidebar_w }` and keep a 52 point bar. Leave the
+  sidebar unpainted, and the native sidebar material shows through. `--headless-render` shows neither.
+- **Center a label with `text_trim: .Cap`** and equal padding above and below. One-sided padding pushes it off center.
+- **`ui.kit` uses fixed colours and fixed segment widths.** The studio's own controls are in `src/controls.blood`.
+- **A drag follows its node's key.** Key grab areas by what they stand for, not by an index that changes when things move.
 - **`Env.arg(0)` is the first argument, not the program.** Find the bundle with `std.sys.Process.self_path`. Runs started from the
   checkout hide this mistake, so test with `open` or from `/`.
 - **A field shows the value it is given.** If `on` rejects half-typed text, the field snaps back, so keep a draft in the state.

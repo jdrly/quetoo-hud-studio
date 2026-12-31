@@ -1,0 +1,382 @@
+/// Moving widgets on the screen. A moved widget sits in a plain `View` of its own that anchors it to
+/// the nearest edge and carries the offset as padding, the pattern Quetoo's `#targetNameAnchor` uses.
+/// Quetoo then keeps the same distance from that edge at every resolution.
+namespace hud_studio
+
+/// A widget's frame in HUD pixels.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub x: i64 = 0, pub y: i64 = 0, pub w: i64 = 0, pub h: i64 = 0 }
+
+/// The screen a HUD is laid out on.
+pub struct Screen { pub fonts: Vec<FontInfo>, pub scene: Scene, pub w: i64, pub h: i64 }
+
+pub fn Screen.lay(c: Screen, d: Doc) -> Stage { arrange(d.tree, d.sheet, c.fonts, c.scene, c.w, c.h) }
+
+pub fn Element.movable(e: Element) -> bool { e.optional() }
+
+/// The group an entry belongs to in the widget list.
+pub fn Element.group(e: Element) -> Option<Element> {
+    match e {
+        .Health | .Armor | .Ammo => .Some(.Vitals)
+        .Frags | .Deaths => .Some(.Scores)
+        _ => .None
+    }
+}
+
+/// What a drag on an entry takes along.
+@derive(Copy, Eq, Show)
+priv enum Grip {
+    /// A widget that already sits in `#layout` itself.
+    Whole(u64)
+    /// A widget to take out of its group first.
+    Apart(u64)
+}
+
+priv fn is_box(class: str) -> bool { class == "View" || class == "StackView" }
+
+/// Whether `outer` shows nothing but what is in `inner`.
+priv fn holds_only(t: Tree, outer: u64, inner: u64) -> bool {
+    if outer == inner { return true }
+    if !is_box(t.nodes[outer].class) { return false }
+    for k in t.nodes[outer].kids { if !holds_only(t, k, inner) && !hollow(t, k) { return false } }
+    true
+}
+
+/// A container with no widget anywhere in it.
+priv fn hollow(t: Tree, ix: u64) -> bool {
+    if !is_box(t.nodes[ix].class) { return false }
+    for k in t.nodes[ix].kids { if !hollow(t, k) { return false } }
+    true
+}
+
+priv fn paints(k: Look) -> bool { k.bg.a > 0 || k.to.a > 0 || (k.border_w > 0 && k.border.a > 0) }
+
+pub fn Stage.of_source(st: Stage, source: u64) -> Option<u64> {
+    for i in 0..st.nodes.len() { if st.nodes[i].source == source { return .Some(i) } }
+    .None
+}
+
+priv fn grip(d: Doc, st: Stage, e: Element) -> Option<Grip> {
+    let found = d.members(e)
+    if found.is_empty() { return .None }
+    let t = d.tree
+    // The team scores frame the clock from both sides, so they only move with it.
+    let m = if e == .TeamScores { t.anchor_of(shared_parent(t, found)) } else { found[0] }
+    let top = t.anchor_of(m)
+    if holds_only(t, top, m) { return .Some(.Whole(top)) }
+    // Widgets on one shared card stay on it: the outermost card moves.
+    let card = NONE
+    let at = m
+    while at != NONE && at != t.nodes[top].parent {
+        if at != m && st.of_source(at) is .Some(i) && paints(st.nodes[i].look) { card = at }
+        at = t.nodes[at].parent
+    }
+    if card == top { return .Some(.Whole(top)) }
+    .Some(.Apart(if card == NONE { m } else { card }))
+}
+
+pub fn place_class(id: str) -> str { "place_$id" }
+
+priv fn place_selector(id: str) -> str { "#hud #layout View.${place_class(id)}" }
+
+/// Puts a child of `#layout` into a positioning view of its own, looking the same as before.
+priv fn wrap(mut d: Doc, st: Stage, ix: u64) -> u64 {
+    if d.tree.nodes[ix].id.is_empty() { d.tree.nodes[ix].id = "own_${d.tree.nodes[ix].class}" }
+    let id = d.tree.nodes[ix].id.clone()
+    let old = match st.of_source(ix) {
+        .Some(i) => st.nodes[i].look
+        .None => Look {}
+    }
+    let home = d.tree.nodes[ix].parent
+    let me = d.tree.add(home, Node { classes: [place_class(id)] })
+    let kids: Vec<u64> = []
+    for k in d.tree.nodes[home].kids {
+        if k == ix { kids.push(me) } else if k != me { kids.push(k) }
+    }
+    d.tree.nodes[home].kids = move kids
+    d.tree.nodes[ix].parent = me
+    d.tree.nodes[me].kids = [ix]
+    let sel = place_selector(id)
+    d.sheet.set(sel, "alignment", alignment_name(old.down, old.across))
+    d.sheet.set(sel, "autoresizing-mask", if old.mask_w { "contain | width" } else { "contain" })
+    // Without a card of its own, the widget's padding was only ever an offset, which the view now holds.
+    if !paints(old) {
+        d.set(d.tree.selector(ix), "padding", "0")
+        d.sheet.set(sel, "padding", old.pad.show_edges())
+    }
+    me
+}
+
+pub fn alignment_name(down: u64, across: u64) -> str {
+    let v = ["", "top", "middle", "bottom"]
+    let h = ["", "left", "center", "right"]
+    if down == 0 && across == 0 { return "none" }
+    if down == 0 { return h[across].clone() }
+    if across == 0 { return v[down].clone() }
+    "${v[down]}-${h[across]}"
+}
+
+/// The declarations that turn look `b` into look `a`.
+priv fn changes(a: Look, b: Look) -> Vec<Decl> {
+    let out: Vec<Decl> = []
+    if a.down != b.down || a.across != b.across { put_decl(mut out, "alignment", alignment_name(a.down, a.across)) }
+    if a.mask_w != b.mask_w || a.mask_h != b.mask_h || a.contain != b.contain {
+        let bits: Vec<str> = []
+        if a.contain { bits.push("contain") }
+        if a.mask_w { bits.push("width") }
+        if a.mask_h { bits.push("height") }
+        put_decl(mut out, "autoresizing-mask", if bits.is_empty() { "none" } else { std.text.join(bits, " | ") })
+    }
+    if a.pad != b.pad { put_decl(mut out, "padding", a.pad.show_edges()) }
+    if a.cut != b.cut { put_decl(mut out, "corner-cut", a.cut.show_edges()) }
+    if a.bg != b.bg { put_decl(mut out, "background-color", a.bg.hex()) }
+    if a.to != b.to { put_decl(mut out, "background-gradient-color", a.to.hex()) }
+    if a.border != b.border { put_decl(mut out, "border-color", a.border.hex()) }
+    if a.color != b.color { put_decl(mut out, "color", a.color.hex()) }
+    if a.family != b.family { put_decl(mut out, "font-family", FAMILIES[a.family]) }
+    if a.sideways != b.sideways { put_decl(mut out, "axis", if a.sideways { "horizontal" } else { "vertical" }) }
+    if a.reversed != b.reversed { put_decl(mut out, "reversed", if a.reversed { "true" } else { "false" }) }
+    if a.stretch != b.stretch { put_decl(mut out, "stretch", if a.stretch { "true" } else { "false" }) }
+    if a.along != b.along {
+        put_decl(mut out, "distribution", match a.along { .Default => "default", .Fill => "fill", .FillEqually => "fill-equally" })
+    }
+    if a.letters != b.letters {
+        put_decl(mut out, "text-transform", match a.letters { .None => "none", .Upper => "uppercase", .Lower => "lowercase", .Capital => "capitalize" })
+    }
+    let numbers: [(str, i64, i64); 13] = [
+        ("width", a.w, b.w), ("height", a.h, b.h), ("left", a.left, b.left), ("top", a.top, b.top),
+        ("min-width", a.min_w, b.min_w), ("min-height", a.min_h, b.min_h), ("max-width", a.max_w, b.max_w),
+        ("max-height", a.max_h, b.max_h), ("background-gradient-angle", a.angle, b.angle), ("border-width", a.border_w, b.border_w),
+        ("border-radius", a.radius, b.radius), ("spacing", a.spacing, b.spacing), ("font-size", a.size, b.size),
+    ]
+    for i in 0..13u64 {
+        let (name, x, y) = numbers[i]
+        if x != y { put_decl(mut out, name, std.text.show(x)) }
+    }
+    out
+}
+
+priv fn put_decl(mut out: Vec<Decl>, name: str, value: str) { out.push(Decl { name: name.clone(), value: value.clone() }) }
+
+/// The run-time widgets under `ix`, itself first, in building order.
+priv fn family_of(st: Stage, ix: u64) -> Vec<u64> {
+    let out: Vec<u64> = [ix]
+    let i: u64 = 0
+    while i < out.len() {
+        for k in st.nodes[out[i]].kids { out.push(k) }
+        i += 1
+    }
+    out
+}
+
+/// The selector that reaches a run-time widget, or "" for one the studio can't name.
+priv fn live_selector(t: Tree, st: Stage, i: u64) -> str {
+    let n = st.nodes[i]
+    if n.source != NONE { return t.selector(n.source) }
+    let up = n.parent
+    let own = if n.class == "ImageView" { "ImageView" } else if n.classes.contains("labels") { ".labels" }
+        else if n.classes.contains("caption") { ".caption" } else if n.classes.contains("value") && !n.classes.contains("number") { ".value" }
+        else if n.classes.contains("number") { if is_a(st.nodes[up].class, "CounterView") { ".value" } else { ".number" } }
+        else { return "" }
+    // `.labels` is only a step on the way.
+    if st.nodes[up].classes.contains("labels") { up = st.nodes[up].parent }
+    let base = live_selector(t, st, up)
+    if base.is_empty() { "" } else { "$base $own" }
+}
+
+/// Holds a widget's room in its row or column with an empty view, so its neighbours stay put. Returns
+/// `NONE` when nothing else is there to hold in place.
+priv fn keep_gap(mut d: Doc, st: Stage, ix: u64) -> u64 {
+    let home = d.tree.nodes[ix].parent
+    if d.tree.nodes[home].class != "StackView" { return NONE }
+    let company = false
+    for k in d.tree.nodes[home].kids { if k != ix && !d.tree.nodes[k].off && !hollow(d.tree, k) { company = true } }
+    let .Some(i) = st.of_source(ix) else { return NONE }
+    let n = st.nodes[i]
+    if !company || !st.visible(i) || n.w == 0 || n.h == 0 { return NONE }
+    let class = "gap_${d.tree.nodes[ix].id}"
+    let me = d.tree.add(home, Node { classes: [class] })
+    let sel = d.tree.selector(me)
+    d.sheet.set(sel, "alignment", alignment_name(n.look.down, n.look.across))
+    d.sheet.set(sel, "width", std.text.show(n.w))
+    d.sheet.set(sel, "height", std.text.show(n.h))
+    me
+}
+
+/// Takes a widget out of its group without changing how it looks. Rules that reached it through the
+/// group no longer do, so what they gave it is written on the widget itself.
+priv fn Doc.take_out(mut d: Doc, c: Screen, st: Stage, ix: u64) {
+    if d.tree.nodes[ix].id.is_empty() { d.tree.nodes[ix].id = "own_${d.tree.nodes[ix].class}" }
+    let home = d.tree.nodes[ix].parent
+    let gap = keep_gap(mut d, st, ix)
+    let kids: Vec<u64> = []
+    for k in d.tree.nodes[home].kids {
+        if k == ix && gap != NONE { kids.push(gap) } else if k != ix && k != gap { kids.push(k) }
+    }
+    d.tree.nodes[home].kids = move kids
+    let layout = d.tree.by_id("layout") ?? 0
+    d.tree.nodes[ix].parent = layout
+    d.tree.nodes[layout].kids.push(ix)
+    close_empty(mut d.tree, home)
+    let next = c.lay(d)
+    let .Some(from) = st.of_source(ix) else { return }
+    let .Some(to) = next.of_source(ix) else { return }
+    let before = family_of(st, from)
+    let after = family_of(next, to)
+    for i in 0..std.num.min<u64>(before.len(), after.len()) {
+        let want = st.nodes[before[i]].look
+        let have = next.nodes[after[i]].look
+        if i == 0 {
+            // Its share of the group's space stays behind.
+            want.mask_w = false
+            want.mask_h = false
+            want.contain = true
+        }
+        let sel = live_selector(d.tree, next, after[i])
+        if sel.is_empty() { continue }
+        for x in changes(want, have) { d.sheet.set(sel, x.name, x.value) }
+    }
+}
+
+/// Makes sure an entry has a positioning view, and returns it. Nothing moves yet.
+pub fn Doc.lift(mut d: Doc, c: Screen, e: Element) -> Option<u64> {
+    let st = c.lay(d)
+    let .Some(g) = grip(d, st, e) else { return .None }
+    match g {
+        .Whole(top) => {
+            if d.tree.nodes[top].class == "View" && st.of_source(top) is .Some(i) && st.nodes[i].look.contain && !paints(st.nodes[i].look) {
+                return .Some(top)
+            }
+            .Some(wrap(mut d, st, top))
+        }
+        .Apart(ix) => {
+            d.take_out(c, st, ix)
+            let place = wrap(mut d, c.lay(d), ix)
+            if st.of_source(ix) is .Some(i) { d.move_to(c, place, st.nodes[i].x, st.nodes[i].y) }
+            .Some(place)
+        }
+    }
+}
+
+/// The frame of what a positioning view holds.
+pub fn Stage.spot(st: Stage, place: u64) -> Option<Spot> {
+    let .Some(i) = st.of_source(place) else { return .None }
+    for k in st.nodes[i].kids {
+        let n = st.nodes[k]
+        if st.visible(k) && n.w > 0 && n.h > 0 { return .Some(Spot { x: n.x, y: n.y, w: n.w, h: n.h }) }
+    }
+    .None
+}
+
+/// What a widget covers. Padding without a card behind it is only an offset, so it doesn't count.
+pub fn Live.covers(n: Live) -> Spot {
+    let p = n.look.pad
+    if paints(n.look) { return Spot { x: n.x, y: n.y, w: n.w, h: n.h } }
+    Spot { x: n.x + p.d, y: n.y + p.a, w: std.num.max<i64>(n.w - p.b - p.d, 0), h: std.num.max<i64>(n.h - p.a - p.c, 0) }
+}
+
+/// The frame an entry shows on the canvas.
+pub fn Doc.frame_of(d: Doc, st: Stage, e: Element) -> Option<Spot> {
+    for m in d.members(e) {
+        if st.of_source(m) is .Some(i) && st.visible(i) {
+            let f = st.nodes[i].covers()
+            if f.w > 0 && f.h > 0 { return .Some(f) }
+        }
+    }
+    .None
+}
+
+/// Padding before and after that puts content `size` long at `at` in `room`, for one axis. Reaching
+/// past the room, into the screen edge padding, takes a matched pair: a lone negative side could make
+/// the view smaller than nothing.
+priv fn offsets(anchor: u64, room: i64, size: i64, at: i64) -> (i64, i64) {
+    match anchor {
+        3 => {
+            let back = room - size - at
+            if back >= 0 { (0, back) } else { (-back, back) }
+        }
+        2 => {
+            // Centred content moves by half the difference, so the whole shift goes on one side.
+            let shift = at - (room - size) / 2
+            if shift >= 0 { (shift * 2, 0) } else { (0, -shift * 2) }
+        }
+        _ => if at >= 0 { (at, 0) } else { (at, -at) }
+    }
+}
+
+/// The edge a widget holds on to: the one its middle is nearest, or the centre.
+priv fn nearest(middle: i64, room: i64) -> u64 {
+    if middle * 3 < room { 1 } else if middle * 3 > room * 2 { 3 } else { 2 }
+}
+
+/// Moves what a positioning view holds to `x`, `y` on the screen, kept fully on it.
+pub fn Doc.move_to(mut d: Doc, c: Screen, place: u64, x: i64, y: i64) {
+    let sel = d.tree.selector(place)
+    let st = c.lay(d)
+    let .Some(now) = st.spot(place) else { return }
+    let gx = std.num.clamp<i64>(x, 0, std.num.max<i64>(c.w - now.w, 0))
+    let gy = std.num.clamp<i64>(y, 0, std.num.max<i64>(c.h - now.h, 0))
+    let .Some(i) = st.of_source(place) else { return }
+    let wide = st.nodes[i].look.mask_w
+    let edge = st.nodes[st.nodes[i].parent]
+    let left = edge.x + edge.look.pad.d
+    let top = edge.y + edge.look.pad.a
+    let room_w = edge.w - edge.look.pad.b - edge.look.pad.d
+    let room_h = edge.h - edge.look.pad.a - edge.look.pad.c
+    let across: u64 = if wide { 0 } else { nearest(gx + now.w / 2, c.w) }
+    let down = nearest(gy + now.h / 2, c.h)
+    let want_x = gx
+    let want_y = gy
+    // Halving an odd length rounds, so a centred widget can land one pixel off; the second pass corrects it.
+    for _ in 0..2u64 {
+        let (pl, pr) = if wide { (want_x - left, left - want_x) } else { offsets(across, room_w, now.w, want_x - left) }
+        let (pt, pb) = offsets(down, room_h, now.h, want_y - top)
+        d.sheet.set(sel, "alignment", alignment_name(down, across))
+        d.sheet.set(sel, "padding", (Edges { a: pt, b: pr, c: pb, d: pl }).show_edges())
+        let .Some(got) = c.lay(d).spot(place) else { return }
+        if got.x == gx && got.y == gy { return }
+        want_x += gx - got.x
+        want_y += gy - got.y
+    }
+}
+
+/// Sends an entry to one of the nine anchors, against the screen edge padding.
+pub fn Doc.anchor(mut d: Doc, c: Screen, e: Element, down: u64, across: u64) {
+    let .Some(place) = d.lift(c, e) else { return }
+    let sel = d.tree.selector(place)
+    let wide = c.lay(d).of_source(place) is .Some(i) && c.lay(d).nodes[i].look.mask_w
+    d.sheet.set(sel, "alignment", alignment_name(down, if wide { 0 } else { across }))
+    d.sheet.set(sel, "padding", "0")
+}
+
+/// The anchor an entry holds on to now, as (down, across).
+pub fn Doc.anchored(d: Doc, st: Stage, e: Element) -> (u64, u64) {
+    let found = d.members(e)
+    if found.is_empty() { return (0, 0) }
+    match st.of_source(d.tree.anchor_of(found[0])) {
+        .Some(i) => (st.nodes[i].look.down, st.nodes[i].look.across)
+        .None => (0, 0)
+    }
+}
+
+/// Spreads a group over the screen's width, or lets it hug its widgets.
+pub fn Doc.set_wide(mut d: Doc, c: Screen, e: Element, wide: bool) {
+    let .Some(place) = d.lift(c, e) else { return }
+    let mask = if wide { "contain | width" } else { "contain" }
+    let sel = d.tree.selector(place)
+    let (down, _) = d.anchored(c.lay(d), e)
+    d.sheet.set(sel, "autoresizing-mask", mask)
+    d.sheet.set(sel, "alignment", alignment_name(down, if wide { 0 } else { 2 }))
+    let k = Look {}
+    k.apply("padding", d.sheet.own(sel, "padding") ?? "0")
+    d.sheet.set(sel, "padding", (Edges { b: 0, d: 0, ..k.pad }).show_edges())
+    for m in d.members(e) { d.sheet.set(d.tree.selector(m), "autoresizing-mask", mask) }
+}
+
+/// Rounds to the grid when it is on.
+pub fn snapped(v: i64, grid: i64) -> i64 {
+    if grid <= 1 { return v }
+    let half = v + grid / 2
+    let down = if half >= 0 { half / grid } else { (half - grid + 1) / grid }
+    down * grid
+}

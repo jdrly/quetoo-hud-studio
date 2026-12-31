@@ -102,9 +102,20 @@ priv fn crosshair_image(mut w: ui.Window, id: ui.ImageId, s: State, side: u64) -
 
 priv fn whole_px(pt: f32) -> u64 { std.num.max<f32>(std.f32.round(pt), 4.0).to_u64() }
 
-priv fn upload_art(mut w: ui.Window, mut s: State) needs { ui.WindowHost } {
-    for b in BACKDROPS { s.pictures.backdrops.push(w.upload_image(pixels(b.svg(), 1280, 720), 1280, 720)) }
-    for i in ICONS { s.pictures.icons.push(w.upload_image(pixels(i.svg(), 128, 128), 128, 128)) }
+priv fn upload_art(mut w: ui.Window, mut s: State, assets: str, root: str, share: str) needs { ui.WindowHost, std.sys.Fs } {
+    for b in BACKDROPS {
+        let path = std.path.join(assets, "scenes/${b.file()}")
+        let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
+        let shot: Option<image.Image> = match bytes {
+            .Some(b) => try image.decode(b, image.Caps {})
+            .None => .None
+        }
+        s.pictures.backdrops.push(match shot {
+            .Some(p) => w.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
+            .None => ui.ImageId.none()
+        })
+    }
+    for i in ICONS { s.pictures.icons.push(w.upload_image(icon_pixels(i, 128, root, share), 128, 128)) }
     for c in SHAPES { s.pictures.shapes.push(w.upload_image(pixels(c.start().svg(), 64, 64), 64, 64)) }
 }
 
@@ -128,14 +139,65 @@ priv fn flag(name: str) -> str needs { std.sys.Env } {
 
 priv fn has_flag(name: str) -> bool needs { std.sys.Env } { std.os.args().contains(name) }
 
+/// A pack of dragged widgets, each painted a colour of its own and held at one size, so a screenshot
+/// of the game shows exactly where Quetoo put them.
+pub const MOVED: [(Element, i64, i64, i64); 5] = [
+    (.Health, 300, 201, 0xff00ff), (.Timer, 1431, 517, 0x00ffff), (.Scores, 961, 713, 0xffff00), (.Fps, 1716, 1018, 0x0000ff), (.Ping, 5, 3, 0xff0000),
+]
+
+priv fn moved_canvas(w: i64, h: i64) -> Screen {
+    let fonts: Vec<FontInfo> = []
+    for _ in 0..5u64 { fonts.push(FontInfo.fallback()) }
+    Screen { fonts: move fonts, scene: .Everything, w, h }
+}
+
+pub fn moved_sample() -> Doc {
+    let d = Preset.Default.doc()
+    let c = moved_canvas(1920, 1080)
+    for i in 0..MOVED.len() {
+        let (e, x, y, rgb) = MOVED[i]
+        let ink = Rgba { r: (rgb / 65536).to_u8(), g: (rgb / 256 % 256).to_u8(), b: (rgb % 256).to_u8(), a: 255 }
+        let .Some(place) = d.lift(c, e) else { continue }
+        let own = d.tree.selector(d.members(e)[0])
+        d.sheet.set(own, "background-color", ink.hex())
+        d.sheet.set(own, "border-width", "0")
+        d.sheet.set(own, "border-radius", "0")
+        d.sheet.set(own, "min-size", "200 60")
+        d.sheet.set(own, "max-size", "200 60")
+        d.move_to(c, place, x, y)
+    }
+    d
+}
+
+/// Where the moved sample's widgets belong on a screen of another size, one per line.
+priv fn locate(size: str) -> str {
+    let parts = size.split("x")
+    let w = int_of(parts[0]) ?? 1920
+    let h = int_of(parts[parts.len() - 1]) ?? 1080
+    let d = moved_sample()
+    let st = moved_canvas(w, h).lay(d)
+    let out = ""
+    for i in 0..MOVED.len() {
+        let (e, _, _, rgb) = MOVED[i]
+        let ink = Rgba { r: (rgb / 65536).to_u8(), g: (rgb / 256 % 256).to_u8(), b: (rgb % 256).to_u8() }
+        if d.frame_of(st, e) is .Some(f) { out.push("${ink.cvar_hex()} ${f.x} ${f.y} ${f.w} ${f.h}\n") }
+    }
+    out
+}
+
 /// Installs one pack per preset and one crosshair without a window, for `scripts/verify-quetoo.sh`.
 priv fn write_samples(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     try {
         // A bundle without its fonts would preview every HUD wrongly, so this fails the check too.
         for f in FONT_ASSETS { let _ = load_font(std.path.join(assets_dir(), "fonts/$f"))? }
+        for b in BACKDROPS {
+            let path = std.path.join(assets_dir(), "scenes/${b.file()}")
+            if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { fail Refused.Disk { reason: "Missing $path" } }
+        }
         for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
             std.sys.Stdio.eprintln(install_pack(root, "qhs-${p.slug()}", p.doc())?)
         }
+        std.sys.Stdio.eprintln(install_pack(root, "qhs-moved", moved_sample())?)
         std.sys.Stdio.eprintln(install_crosshair(root, 99, Shape.ArcsDot.start())?)
         0
     } catch {
@@ -175,7 +237,7 @@ priv fn run_window_effect(mut w: ui.Window, mut s: State, root: str, e: Effect) 
     }
 }
 
-priv fn run_app(root: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn run_app(root: str, share: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let s = State.new()
     let assets = assets_dir()
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -190,7 +252,9 @@ priv fn run_app(root: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys
     if has_flag("--crosshair") { s.mode = .Crosshair }
     s.refresh()
     let spec = ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.Size { w: 1440.0, h: 860.0 }, min: .Some(ui.Size { w: MIN_W, h: MIN_H }) },
+        kind: .Standard { initial_size: ui.Size { w: 1440.0, h: 860.0 }, min: .Some(ui.Size { w: MIN_W, h: MIN_H }),
+            // A real unified toolbar, so macOS puts the window buttons where it does in every app.
+            toolbar: .Unified { sidebar_w: LIST_W } },
         capacity: 1024,
     }
     let drawn: Option<Drawn> = .None
@@ -205,7 +269,7 @@ priv fn run_app(root: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys
         if !opened && r.is_open(WINDOW) {
             opened = true
             changed = true
-            let _ = r.with_window(WINDOW) { mut w => upload_art(mut w, mut s) }
+            let _ = r.with_window(WINDOW) { mut w => upload_art(mut w, mut s, assets, root, share) }
         }
         let todo = std.mem.take(mut s.effects)
         for e in todo {
@@ -243,7 +307,15 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let chosen = flag("--user-dir")
         let root = if chosen.is_empty() { quetoo_dir(std.sys.Env.var("HOME") ?? "") } else { chosen }
+        // The game data Quetoo downloads, which holds its icons.
+        let data = flag("--data-dir")
+        let share = if data.is_empty() { quetoo_share(std.sys.Env.var("HOME") ?? "") } else { data }
+        let size = flag("--locate-samples")
+        if !size.is_empty() {
+            try { std.sys.Stdio.write_out(locate(size))? } catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
         if has_flag("--write-samples") { return write_samples(root) }
-        provide { ui.WindowHost, ui.desktop.Host.Live } { run_app(root) }
+        provide { ui.WindowHost, ui.desktop.Host.Live } { run_app(root, share) }
     }
 }

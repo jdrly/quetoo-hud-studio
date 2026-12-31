@@ -140,6 +140,7 @@ priv fn hud_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let frame = v.style(ui.Style { clip_children: true })
     v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: frame }) { mut v =>
         backdrop(mut v, "backdrop", s, size)
+        if s.grid { grid_lines(mut v, size, k, s.step()) }
         let side = CROSSHAIR_PT * k
         if !s.pictures.real.is_none() {
             at(mut v, "cross", 0, (size.w - side) * 0.5, (size.h - side) * 0.5) { mut v =>
@@ -152,37 +153,100 @@ priv fn hud_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             surface(mut v, i, s.stage.nodes[i], k)
             content(mut v, i, s.stage.nodes[i], k, s.pictures.icons)
         }
+        selection(mut v, s, k)
         targets(mut v, s, k)
     }
 }
 
-/// Click areas over the widgets, and a frame around the one being edited.
-priv fn targets(mut v: ui.View<Msg>, s: State, k: f32) {
-    let hover = ui.Color.srgb(255u8, 255u8, 255u8, 0.5)
-    let shown = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(hover), radius: 3.0 })
-    for i in 0..TARGETS.len() {
-        for m in s.work.doc.members(TARGETS[i]) {
-            for j in 0..s.stage.nodes.len() {
-                let n = s.stage.nodes[j]
-                if n.source != m || n.w <= 0 || n.h <= 0 || !s.stage.visible(j) { continue }
-                at(mut v, "hit", j, n.x.to_f32() * k - 2.0, n.y.to_f32() * k - 2.0) { mut v =>
-                    v.button_box("b", "", .Fixed { pt: n.w.to_f32() * k + 4.0 }, .Fixed { pt: n.h.to_f32() * k + 4.0 }, shown, .Pick(TARGETS[i]))
-                    v.describe_label(TARGETS[i].title())
+/// How many grid steps apart the drawn lines are: at least 6 points, so a fine grid stays readable.
+pub fn grid_stride(step: i64, k: f32) -> i64 {
+    let n: i64 = 1
+    while (step * n).to_f32() * k < 6.0 { n *= 2 }
+    n
+}
+
+priv const LINES: u64 = 200
+
+/// The snapping grid. Every fourth line is stronger. A canvas holds 256 strokes, so lines are split up.
+priv fn grid_lines(mut v: ui.View<Msg>, size: ui.Size, k: f32, step: i64) {
+    let gap = (step * grid_stride(step, k)).to_f32() * k
+    for across in 0..2u64 {
+        let length = if across == 0 { size.w } else { size.h }
+        let count = (length / gap).to_u64()
+        for part in 0..count / LINES + 1 {
+            v.canvas_static(if across == 0 { "grid-x$part" } else { "grid-y$part" }, size) { mut c =>
+                for i in part * LINES + 1..std.num.min<u64>((part + 1) * LINES, count) + 1 {
+                    let at = i.to_f32() * gap
+                    let pen = ui.canvas.StrokeStyle { width: 0.5, ink: ui.Color.srgb(255u8, 255u8, 255u8, if i % 4 == 0 { 0.22 } else { 0.09 }) }
+                    if across == 0 {
+                        c.line(ui.canvas.Pt.new(at, 0.0), ui.canvas.Pt.new(at, size.h), pen)
+                    } else {
+                        c.line(ui.canvas.Pt.new(0.0, at), ui.canvas.Pt.new(size.w, at), pen)
+                    }
                 }
-                // The first copy of a widget is the widget itself; its template parts carry no source.
-                break
+            }
+            v.decorative()
+        }
+    }
+}
+
+/// A frame around the picked widget, and a thinner one around the part being edited.
+priv fn selection(mut v: ui.View<Msg>, s: State, k: f32) {
+    if s.element == .AllText { return }
+    let accent = ui.Color.from_rgb(0x4c9dff, 1.0)
+    let strong = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.5, border: .Some(accent), radius: 3.0 })
+    let thin = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(accent.with_alpha(0.75)), radius: 2.0 })
+    let outer = s.work.doc.frame_of(s.stage, s.element)
+    if outer is .Some(f) { frame_box(mut v, 0, f, k, 3.0, strong) }
+    if s.drag is .Some(_) { return }
+    if s.current() is .Some(p) && s.stage.first(p.selector) is .Some(j) && s.stage.visible(j) {
+        let f = s.stage.nodes[j].covers()
+        if outer != .Some(f) { frame_box(mut v, 1, f, k, 1.0, thin) }
+    }
+}
+
+priv fn frame_box(mut v: ui.View<Msg>, ix: u64, f: Spot, k: f32, grow: f32, style: ui.StyleId) {
+    at(mut v, "frame", ix, f.x.to_f32() * k - grow, f.y.to_f32() * k - grow) { mut v =>
+        v.rect("r", ui.Box { w: .Fixed { pt: f.w.to_f32() * k + grow * 2.0 }, h: .Fixed { pt: f.h.to_f32() * k + grow * 2.0 }, style })
+        v.decorative()
+    }
+}
+
+/// How far the pointer travels before a click becomes a drag, in points.
+priv const SLOP: f32 = 3.0
+
+/// Grab areas over the widgets. Each keeps its key while its widget moves, so a drag never loses hold.
+priv fn targets(mut v: ui.View<Msg>, s: State, k: f32) {
+    let shown = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.55)), radius: 3.0 })
+    for i in 0..TARGETS.len() {
+        let e = TARGETS[i]
+        let found = s.work.doc.members(e)
+        for m in 0..found.len() {
+            let .Some(j) = s.stage.of_source(found[m]) else { continue }
+            let n = s.stage.nodes[j].covers()
+            if n.w <= 0 || n.h <= 0 || !s.stage.visible(j) { continue }
+            at(mut v, "hit", i * 8 + m, n.x.to_f32() * k - 2.0, n.y.to_f32() * k - 2.0) { mut v =>
+                v.button_box("b", "", .Fixed { pt: n.w.to_f32() * k + 4.0 }, .Fixed { pt: n.h.to_f32() * k + 4.0 }, shown, .Pick(e))
+                v.describe_label(e.title())
+                v.on_drag { ev => drag_message(e, ev, s.drag, k) }
             }
         }
     }
-    let .Some(p) = s.current() else { return }
-    if s.element == .AllText { return }
-    let .Some(j) = s.stage.first(p.selector) else { return }
-    if !s.stage.visible(j) { return }
-    let n = s.stage.nodes[j]
-    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.5, border: .Some(ui.Theme.dark().accent), radius: 3.0 })
-    at(mut v, "picked", 0, n.x.to_f32() * k - 3.0, n.y.to_f32() * k - 3.0) { mut v =>
-        v.rect("r", ui.Box { w: .Fixed { pt: n.w.to_f32() * k + 6.0 }, h: .Fixed { pt: n.h.to_f32() * k + 6.0 }, style: st })
-        v.decorative()
+}
+
+/// Turns pointer movement in points into movement in HUD pixels.
+pub fn drag_message(e: Element, ev: ui.DragEvent, held: Option<Dragging>, k: f32) -> Option<Msg> {
+    match ev.kind {
+        .Start => .Some(.Grab(e))
+        .Move => {
+            let dx = ev.x - ev.start_x
+            let dy = ev.y - ev.start_y
+            let moving = held is .Some(d) && d.place != NONE
+            if !moving && dx * dx + dy * dy < SLOP * SLOP { return .None }
+            .Some(.Drag { dx: std.f32.round(dx / k).to_i64(), dy: std.f32.round(dy / k).to_i64() })
+        }
+        .End => .Some(.Drop)
+        .Cancel => .Some(.CancelDrag)
     }
 }
 
