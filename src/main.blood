@@ -1,0 +1,58 @@
+/// The app shell: state, messages, sidebar and window.
+namespace hud_studio
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Hud, Crosshair }
+
+@derive(Copy, Eq)
+pub enum Msg { Show(Mode), Quit }
+
+@derive(Copy)
+pub struct State { pub mode: Mode = .Hud }
+
+priv const SIDEBAR_W: f32 = 220.0
+priv const PAD: f32 = 24.0
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    // Reading the viewport redraws on resize, which refits the preview.
+    let size = preview_size(v.width() - SIDEBAR_W - PAD * 2.0, v.height() - PAD * 2.0)
+    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        sidebar(mut v, s)
+        v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            preview(mut v, s.mode, size)
+        }
+    }
+}
+
+priv fn sidebar(mut v: ui.View<Msg>, s: State) {
+    let t = ui.Theme.dark()
+    let panel = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(16.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 8.0, style: panel }) { mut v =>
+        v.text("title", "Quetoo HUD Studio", title)
+        mode_button(mut v, "hud", "HUD", .Hud, s.mode)
+        mode_button(mut v, "crosshair", "Crosshair", .Crosshair, s.mode)
+        v.rect("push", ui.Box { h: .Fill })
+        let quit = ui.kit.ButtonStyle { kind: .Ghost, fill: true }
+        ui.kit.button(mut v, "quit", "Quit", quit, .Dark, .Quit)
+    }
+}
+
+priv fn mode_button(mut v: ui.View<Msg>, key: str, label: str, mode: Mode, current: Mode) {
+    let kind: ui.kit.ButtonKind = if mode == current { .Primary } else { .Secondary }
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, fill: true }, .Dark, .Show(mode))
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Show(mode) => s.mode = mode
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.run("Quetoo HUD Studio", 1100.0, 680.0, State {}, draw, on) }
+}

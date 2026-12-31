@@ -1,0 +1,56 @@
+/// The preview stub: a 16:9 stage painted with canvas strokes.
+namespace hud_studio
+
+priv const ASPECT: f32 = 1.7777778
+
+/// The largest 16:9 size that fits in `w` by `h`, or zero when there is no room.
+pub fn preview_size(w: f32, h: f32) -> ui.Size {
+    let room_w = std.num.max<f32>(w, 0.0)
+    let room_h = std.num.max<f32>(h, 0.0)
+    let fit_w = std.num.min<f32>(room_w, room_h * ASPECT)
+    ui.Size { w: fit_w, h: fit_w / ASPECT }
+}
+
+priv fn preview(mut v: ui.View<Msg>, mode: Mode, size: ui.Size) {
+    let t = ui.Theme.dark()
+    let stage = v.style(ui.Style { bg: .Some(ui.Color.srgb(12u8, 14u8, 18u8, 1.0)), border_w: 1.0, border: .Some(t.border) })
+    // The box paints the stage: a canvas node ignores `bg` and `border` in its own style.
+    v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: stage }) { mut v =>
+        v.canvas_static("canvas", size) { mut c =>
+            match mode {
+                .Hud => paint_hud(mut c, size, t.muted)
+                .Crosshair => paint_crosshair(mut c, size, t.text)
+            }
+        }
+    }
+}
+
+priv fn paint_crosshair(mut c: ui.canvas.Ctx, size: ui.Size, ink: ui.Color) {
+    let pen = ui.canvas.StrokeStyle { width: 2.0, ink }
+    let mid = ui.canvas.Pt.new(size.w * 0.5, size.h * 0.5)
+    let gap: f32 = 6.0
+    let end: f32 = 20.0
+    c.line(mid.translate(-end, 0.0), mid.translate(-gap, 0.0), pen)
+    c.line(mid.translate(gap, 0.0), mid.translate(end, 0.0), pen)
+    c.line(mid.translate(0.0, -end), mid.translate(0.0, -gap), pen)
+    c.line(mid.translate(0.0, gap), mid.translate(0.0, end), pen)
+}
+
+/// Placeholder slots along the bottom edge, where the HUD widgets will go.
+priv fn paint_hud(mut c: ui.canvas.Ctx, size: ui.Size, ink: ui.Color) {
+    let pen = ui.canvas.StrokeStyle { width: 1.0, ink }
+    let w = size.w * 0.16
+    let h = size.h * 0.1
+    let y = size.h * 0.86
+    for i in 0..3u64 {
+        let x = size.w * (0.04 + 0.38 * i.to_f32())
+        let a = ui.canvas.Pt.new(x, y)
+        let b = a.translate(w, 0.0)
+        let d = a.translate(w, h)
+        let e = a.translate(0.0, h)
+        c.line(a, b, pen)
+        c.line(b, d, pen)
+        c.line(d, e, pen)
+        c.line(e, a, pen)
+    }
+}
