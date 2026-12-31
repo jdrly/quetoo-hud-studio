@@ -8,17 +8,17 @@ priv const PAD: f32 = 16.0
 /// What is left for a row inside the panel's padding.
 priv const ROW_W: f32 = 284.0
 
-fn quiet_style(mut v: ui.View<Msg>) -> ui.StyleId {
+priv fn quiet_style(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ui.Theme.dark().muted) })
 }
 
-fn note(mut v: ui.View<Msg>, key: str, text: str) {
+priv fn note(mut v: ui.View<Msg>, key: str, text: str) {
     let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ui.Theme.dark().muted) })
     v.text(key, text, st)
 }
 
 /// A label, a slider and the value it stands at.
-fn slider_row(mut v: ui.View<Msg>, key: str, label: str, value: f32, lo: f32, hi: f32, step: f32, unit: str, send: |f32| -> Msg) {
+priv fn slider_row(mut v: ui.View<Msg>, key: str, label: str, value: f32, lo: f32, hi: f32, step: f32, unit: str, send: |f32| -> Msg) {
     let quiet = quiet_style(mut v)
     let right = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, .Right), color: .Some(ui.Theme.dark().text) })
     v.row(key, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
@@ -35,7 +35,7 @@ priv fn number(mut v: ui.View<Msg>, name: str, label: str, value: i64, lo: f32, 
 }
 
 /// A label with a segmented choice after it.
-fn choice_row(mut v: ui.View<Msg>, key: str, label: str, names: [str], choice: u64, send: |u64| -> Msg) {
+priv fn choice_row(mut v: ui.View<Msg>, key: str, label: str, names: [str], choice: u64, send: |u64| -> Msg) {
     let quiet = quiet_style(mut v)
     v.row(key, ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
         v.text_box("label", label, .Fixed { pt: LABEL_W }, .Hug, quiet)
@@ -44,7 +44,7 @@ fn choice_row(mut v: ui.View<Msg>, key: str, label: str, names: [str], choice: u
 }
 
 /// A label with a switch on the row's right edge. The kit's own switch insets its label.
-fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+priv fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let t = ui.Theme.dark()
     v.stack(key, ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
         let row = v.style(ui.Style {
@@ -64,7 +64,7 @@ fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg
     }
 }
 
-fn field_look(mut v: ui.View<Msg>, bad: bool) -> ui.StyleId {
+priv fn field_look(mut v: ui.View<Msg>, bad: bool) -> ui.StyleId {
     let t = ui.Theme.dark()
     v.style(ui.Style {
         font: ui.Font.sized(13.0, ui.FACE_REGULAR), bg: .Some(t.bg), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(8.0, 6.0),
@@ -74,7 +74,7 @@ fn field_look(mut v: ui.View<Msg>, bad: bool) -> ui.StyleId {
 
 pub const WARN_INK: ui.Color = ui.Color { r: 0.95, g: 0.31, b: 0.28, a: 1.0 }
 
-fn section(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+priv fn section(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
         let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(ui.Theme.dark().text) })
         v.text("title", title, st)
@@ -84,7 +84,7 @@ fn section(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -
 }
 
 /// A swatch and hex field, and the channel sliders once the swatch is clicked.
-fn color_rows(mut v: ui.View<Msg>, s: State, key: str, label: str, value: Rgba, open: bool, move toggle: Msg, send: |Rgba| -> Msg) {
+priv fn color_rows(mut v: ui.View<Msg>, s: State, key: str, label: str, value: Rgba, open: bool, move toggle: Msg, send: |Rgba| -> Msg) {
     let t = ui.Theme.dark()
     let quiet = quiet_style(mut v)
     v.col(key, ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
@@ -259,7 +259,8 @@ priv fn text_section(mut v: ui.View<Msg>, s: State, p: Part, k: Look) {
 priv fn locked_color(mut v: ui.View<Msg>, s: State) {
     let quiet = quiet_style(mut v)
     let team = s.element == .TeamScores
-    let timed = s.element == .Powerups || s.element == .ItemTimers
+    // Quetoo only has a yellow step for health and armor.
+    let stepped = s.element == .Health || s.element == .Armor
     v.row("locked", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
         v.text_box("label", "Color", .Fixed { pt: LABEL_W }, .Hug, quiet)
         v.system_symbol("lock", "lock.fill", 14.0, 11.0, 1u8, .Color { color: ui.Theme.dark().muted })
@@ -270,7 +271,7 @@ priv fn locked_color(mut v: ui.View<Msg>, s: State) {
         v.row("inks", ui.Box { h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
             v.spacer("indent", .Fixed { pt: LABEL_W + 2.0 }, .Fixed { pt: 1.0 })
             for i in 0..3u64 {
-                if timed && i == 1 { continue }
+                if !stepped && i == 1 { continue }
                 let (name, c) = rows[i]
                 let dot = v.style(ui.Style { bg: .Some(ink(c)), radius: 4.0 })
                 v.row_ix(i, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
@@ -310,7 +311,7 @@ priv fn weapon_tip(mut v: ui.View<Msg>, s: State) {
 }
 
 /// A console command with its Copy button.
-fn command_box(mut v: ui.View<Msg>, key: str, command: str, copied: bool, kind: ui.kit.ButtonKind) {
+priv fn command_box(mut v: ui.View<Msg>, key: str, command: str, copied: bool, kind: ui.kit.ButtonKind) {
     let t = ui.Theme.dark()
     v.col(key, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
         let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.text) })
@@ -320,7 +321,7 @@ fn command_box(mut v: ui.View<Msg>, key: str, command: str, copied: bool, kind: 
     }
 }
 
-fn hud_inspector(mut v: ui.View<Msg>, s: State) {
+priv fn hud_inspector(mut v: ui.View<Msg>, s: State) {
     let t = ui.Theme.dark()
     let title = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
     let parts = s.parts()
@@ -373,7 +374,7 @@ priv fn part_tabs(mut v: ui.View<Msg>, names: Vec<str>, at: u64) {
     }
 }
 
-fn crosshair_inspector(mut v: ui.View<Msg>, s: State) {
+priv fn crosshair_inspector(mut v: ui.View<Msg>, s: State) {
     let c = s.work.cross
     section(mut v, "shape", c.shape.title()) { mut v =>
         for d in c.shape.dims() {
@@ -403,7 +404,7 @@ pub fn tint_command(tint: Rgba) -> str {
     "set cg_drawCrosshairColor ${c.cvar_hex()}; set cg_drawCrosshairAlpha $share"
 }
 
-fn warning(mut v: ui.View<Msg>, key: str, text: str) {
+priv fn warning(mut v: ui.View<Msg>, key: str, text: str) {
     let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(ui.Color.from_rgb(0xe0ae57, 1.0)) })
     v.text(key, text, st)
 }

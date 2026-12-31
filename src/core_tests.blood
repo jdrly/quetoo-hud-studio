@@ -56,6 +56,9 @@ test "a bad stylesheet is refused for the reason Quetoo would fail on" {
     assert css_error("#hud Text { font-family: M plus u; }", "doesn't register")
     assert css_error("#hud Text { color: #fff; }", "6 or 8 hex digits")
     assert css_error("#hud Text { color: blurple; }", "not a colour")
+    assert css_error("#hud Text { color: rgb(255,0,0); }", "not a colour")
+    assert css_error("#hud Text { color: currentcolor; }", "not a colour")
+    assert parse_color("Charcoal") is .Some(_) && parse_color("TRANSPARENT") == .Some(Rgba {})
     assert css_error("#hud Text { font-weight: 700; }", "does not exist")
     assert css_error("#hud #a { display: flex; }", "does not exist")
     assert css_error("#hud #a { border-radius: 4; corner-cut: 8; }", "can't be combined")
@@ -139,6 +142,7 @@ test "every shape draws white over a black outline, round-trips, and stays on th
         let c = s.start()
         assert read_crosshair(c.svg()) == .Some(c)
         assert c.reach() <= 128.0
+        assert read_crosshair(c.svg().replace("hud-studio ", "hud-studio NaN ")) is .None
         assert check_crosshair("ch50.svg", c.svg()).is_empty()
         let shot = svg.render(std.bytes.of_str(c.svg()), 256, 256)?
         let white: u64 = 0
@@ -158,6 +162,12 @@ test "every shape draws white over a black outline, round-trips, and stays on th
         bare.set(.Outline, 0.0)
         assert !bare.svg().contains("#000000")
     }
+}
+
+test "a plus longer than its ring counts towards the reach" {
+    assert (Crosshair { shape: .ArcsPlus, radius: 20.0, arm: 112.0, outline: 16.0 }).reach() == 128.0
+    assert read_crosshair("<!-- hud-studio NaN 1 1 1 1 1 1 -->") is .None
+    assert read_crosshair("<!-- hud-studio 7 1 1 1 1 1 1 -->") is .None
 }
 
 test "tinting colours the shape and leaves the outline black" {
@@ -305,6 +315,67 @@ test "switching a widget off leaves it out of the pack, and it comes back after 
     assert !has_errors(check_pack("a", pack_files("a", back)))
 }
 
+priv const ALL_PRESETS: [Preset; 3] = [.Default, .Chrome, .Competitive]
+
+priv fn reopen(d: Doc) -> Doc { read_pack(emit_tree(d.tree), emit_css(d.sheet, "")) ?? Doc {} }
+
+test "every entry can be hidden, reopened and shown again exactly as it was" {
+    for p in ALL_PRESETS {
+        let d = p.doc()
+        let original = emit_tree(d.tree)
+        for e in ELEMENTS {
+            if !e.optional() { continue }
+            let hidden = d.clone()
+            hidden.show(e, false)
+            assert emit_tree(hidden.tree) != original
+            assert !has_errors(check_pack("a", pack_files("a", hidden)))
+            let back = reopen(hidden)
+            assert !back.shows(e) && back.parts(e).len() == d.parts(e).len()
+            for i in 0..d.parts(e).len() { assert back.parts(e)[i] == d.parts(e)[i] }
+            back.show(e, true)
+            if emit_tree(back.tree) != original { dbg("${p.title()} ${e.title()}") }
+            assert emit_tree(back.tree) == original
+        }
+        // All of them together, including groups whose members were hidden first.
+        for e in ELEMENTS { if e.optional() { d.show(e, false) } }
+        let bare = reopen(d)
+        for e in ELEMENTS { if e.optional() { bare.show(e, true) } }
+        assert emit_tree(bare.tree) == original
+    }
+}
+
+test "hiding a container's only widget hides the container" {
+    let d = Preset.Chrome.doc()
+    d.show(.Ammo, false)
+    assert !emit_tree(d.tree).contains("\"ammo\"")
+    d.show(.Ammo, true)
+    assert emit_tree(d.tree) == emit_tree(Preset.Chrome.doc().tree)
+    // The default HUD's equal columns stay, so health stays in the middle.
+    let e = Preset.Default.doc()
+    let before = arrange(e.tree, e.sheet, fallback_fonts(), .Everything, 1920, 1080)
+    e.show(.Ammo, false)
+    let after = arrange(e.tree, e.sheet, fallback_fonts(), .Everything, 1920, 1080)
+    assert frame(before, "#health") == frame(after, "#health")
+}
+
+test "team score edits reach both sides" {
+    for p in ALL_PRESETS {
+        let d = p.doc()
+        for part in d.parts(.TeamScores) {
+            let name = if part.kind == .Text { "font-size" } else { "spacing" }
+            d.set(part.selector, name, "33")
+            let st = arrange(d.tree, d.sheet, fallback_fonts(), .TeamGame, 1920, 1080)
+            let .Some(sel) = parse_selector(part.selector) else { assert false; return }
+            let reached: u64 = 0
+            for i in 0..st.nodes.len() {
+                let k = st.nodes[i].look
+                if st.hits(i, sel) && (k.size == 33 || k.spacing == 33) { reached += 1 }
+            }
+            assert reached == 4
+        }
+    }
+}
+
 test "a loose pack is scoped on import without losing its state rules" {
     let css = "#stats { visibility: visible; } #hud.spectating .counters { visibility: hidden; } Text { color: #ffffff; } ChatView { spacing: 2; }"
     let json = GOOD_JSON.replace("{\"identifier\": \"layout\"}", "{\"identifier\": \"layout\", \"subviews\": [{\"class\": \"StatView\"}]}")
@@ -335,6 +406,10 @@ test "rules that tie are reported, and repeated selectors are merged" {
     let found = false
     for i in check_pack("a", files_of(json, tie.replace("#layout Text", "#hud Text"))) { if i.text.contains("equal weight") { found = true } }
     assert found
+    // A third rule agreeing with the second doesn't settle it.
+    let three = "#hud Text { color: #000000; } #layout Text { color: #ffffff; } #targetName Text { color: #ffffff; }"
+    let tree = parse_tree(json.replace("\"class\": \"T", "\"identifier\": \"targetName\", \"class\": \"T"))?
+    assert find_ties(tree, parse_css(three.replace("#targetName Text", "#layout > Text")).sheet).len() == 1
     let d = read_pack(json, "#hud Text, #hud .a { font-size: 10; } #hud Text { font-size: 12; }")?
     assert d.sheet.rules.len() == 2 && d.sheet.own("#hud Text", "font-size") == .Some("12")
     assert check_pack("a", pack_files("a", d)).is_empty()

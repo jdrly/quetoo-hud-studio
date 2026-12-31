@@ -61,8 +61,9 @@ pub fn Look.is_cut(k: Look) -> bool { k.cut != Edges {} }
 /// Reads any colour form `bindColor` accepts.
 pub fn parse_color(value: str) -> Option<Rgba> {
     if value.starts_with("#") { return parse_hex(value) }
-    if value == "transparent" { return .Some(Rgba {}) }
-    if value == "charcoal" { return .Some(Rgba { r: 54, g: 69, b: 79, a: 255 }) }
+    let name = std.text.ascii_lower_str(value)
+    if name == "transparent" { return .Some(Rgba {}) }
+    if name == "charcoal" { return .Some(Rgba { r: 54, g: 69, b: 79, a: 255 }) }
     let parts = value.replace(",", " ").split(" ")
     if parts.len() >= 4 {
         let out: [u8; 4] = [0, 0, 0, 0]
@@ -77,8 +78,10 @@ pub fn parse_color(value: str) -> Option<Rgba> {
         if n != 4 { return .None }
         return .Some(Rgba { r: out[0], g: out[1], b: out[2], a: out[3] })
     }
-    let bytes = std.bytes.of_str(std.text.ascii_lower_str(value))
-    match svg.parse_color(bytes, svg.Span { start: 0, end: bytes.len() }) {
+    // Names only: Quetoo has no rgb() or currentcolor, which the SVG table would also accept.
+    for i in 0..name.len() { if name.byte(i) < 'a' || name.byte(i) > 'z' { return .None } }
+    let bytes = std.bytes.of_str(name)
+    match svg.lookup_named_color(bytes, svg.Span { start: 0, end: bytes.len() }) {
         .Some(c) => .Some(Rgba { r: c.r, g: c.g, b: c.b, a: c.a })
         .None => .None
     }
@@ -536,6 +539,22 @@ priv fn dress(mut st: Stage, sheet: Sheet) {
     }
 }
 
+/// How many of a stylesheet's selectors reach a widget of `t`.
+pub fn selectors_used(t: Tree, sheet: Sheet) -> u64 {
+    let st = Stage {}
+    if !t.nodes.is_empty() { build(mut st, t, 0, NONE, .Everything) }
+    let n: u64 = 0
+    for r in ranks(sheet) {
+        for ix in 0..st.nodes.len() {
+            if st.hits(ix, r.sel) {
+                n += 1
+                break
+            }
+        }
+    }
+    n
+}
+
 priv struct Claim { name: str, value: str, weight: u64, from: u64, tied: u64 = NONE }
 
 /// Pairs of different rules that set one property on one widget with equal weight. Quetoo's sort is
@@ -581,7 +600,11 @@ priv fn side_value(d: Decl, k: u64, n: u64) -> str {
 priv fn claim(mut claims: Vec<Claim>, name: str, value: str, weight: u64, from: u64) {
     for c in mut claims {
         if c.name != name { continue }
-        c.tied = if c.weight == weight && c.value != value && c.from != from { c.from } else { NONE }
+        if c.weight != weight {
+            c.tied = NONE
+        } else if c.value != value && c.from != from {
+            c.tied = c.from
+        }
         c.value = value.clone()
         c.weight = weight
         c.from = from

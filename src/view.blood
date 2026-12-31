@@ -85,11 +85,18 @@ priv fn toolbar(mut v: ui.View<Msg>, s: State) {
         v.text("as", "Name", quiet)
         let st = field_look(mut v, why is .Some(_))
         v.field("name", "HUD name", s.name, ui.FieldSpec { w: .Fixed { pt: 160.0 }, style: st }) { move text => .Name(move text) }
-        if why is .Some(_) { warning(mut v, "why", if s.name.is_empty() { "Enter a name" } else { "Name taken" }) }
+        if why is .Some(_) { warning(mut v, "why", name_hint(s.name)) }
         ui.kit.button(mut v, "install", "Install to Quetoo", ui.kit.ButtonStyle { kind: .Primary, disabled: why is .Some(_) }, .Dark, .Install)
     } else {
         slot_controls(mut v, s)
     }
+}
+
+/// `bad_name` in the few words the toolbar has room for.
+pub fn name_hint(name: str) -> str {
+    if name.is_empty() { return "Enter a name" }
+    if name == "default" || name == "chrome" || name == "aces" { return "Name taken" }
+    if name.len() > 32 { "32 characters at most" } else { "Use a-z, 0-9, - and _" }
 }
 
 /// What installing into the typed slot would do, in a few words.

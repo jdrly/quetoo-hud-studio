@@ -89,11 +89,11 @@ pub fn Doc.members(d: Doc, e: Element) -> Vec<u64> {
         .Deaths => t.find("CounterView", "stat", "deaths")
         .Vitals => match t.find("StatView", "stat", "health") {
             .Some(i) => stack_above(t, i)
-            .None => .None
+            .None => t.by_id("vitals")
         }
         .Scores => match t.find("CounterView", "stat", "frags") {
             .Some(i) => stack_above(t, i)
-            .None => .None
+            .None => t.by_id("stats")
         }
         .ItemTimers => match t.find("ItemTimerView", "", "") {
             .Some(i) => stack_above(t, i)
@@ -141,15 +141,54 @@ pub fn Element.optional(e: Element) -> bool { e != .Screen && e != .AllText }
 pub fn Doc.show(mut d: Doc, e: Element, on: bool) {
     for m in d.members(e) {
         d.tree.nodes[m].off = !on
-        // Showing a child is no use while its group is off.
+        let at = d.tree.nodes[m].parent
         if on {
-            let at = d.tree.nodes[m].parent
+            // Showing a child is no use while its group is off, nor a group with nothing in it.
+            if is_empty(d.tree, m) { switch_on(mut d.tree, m) }
             while at != NONE {
                 d.tree.nodes[at].off = false
                 at = d.tree.nodes[at].parent
             }
+        } else {
+            // A named container left empty would still paint its own background and padding.
+            while at != NONE && at != 0 && d.tree.nodes[at].id != "layout" {
+                if !d.tree.nodes[at].id.is_empty() && is_empty(d.tree, at) { d.tree.nodes[at].off = true }
+                at = d.tree.nodes[at].parent
+            }
         }
     }
+}
+
+/// Whether a container shows no widget. Bare views, such as dividers, don't count as one.
+priv fn is_empty(t: Tree, ix: u64) -> bool {
+    let class = t.nodes[ix].class
+    if class != "View" && class != "StackView" { return false }
+    for k in t.nodes[ix].kids { if !t.nodes[k].off && !is_empty(t, k) { return false } }
+    true
+}
+
+priv fn switch_on(mut t: Tree, ix: u64) {
+    let kids = t.nodes[ix].kids.clone()
+    for k in kids {
+        t.nodes[k].off = false
+        switch_on(mut t, k)
+    }
+}
+
+/// The closest widget that holds all of `list`.
+priv fn shared_parent(t: Tree, list: Vec<u64>) -> u64 {
+    let at = t.nodes[list[0]].parent
+    while at != NONE {
+        let all = true
+        for m in list {
+            let up = m
+            while up != NONE && up != at { up = t.nodes[up].parent }
+            if up == NONE { all = false }
+        }
+        if all { return at }
+        at = t.nodes[at].parent
+    }
+    0
 }
 
 /// The parts of an entry, most used first.
@@ -165,7 +204,8 @@ pub fn Doc.parts(d: Doc, e: Element) -> Vec<Part> {
     if found.is_empty() { return [] }
     let ix = found[0]
     let t = d.tree
-    let sel = t.selector(ix)
+    // Both sides of the team scores share one look, so the selector has to reach every one of them.
+    let sel = if e == .TeamScores { "${t.selector(shared_parent(t, found))} TeamScoreView" } else { t.selector(ix) }
     let top = t.anchor_of(ix)
     let out: Vec<Part> = []
     let outer = t.selector(top)
@@ -310,53 +350,126 @@ pub fn read_pack(json: str, css: str) -> Doc fails { BadTree } {
             if d.tree.nodes[ix].id.is_empty() { d.tree.nodes[ix].id = names[i].1.clone() }
         }
     }
-    let spare = Preset.Default.doc()
     if d.tree.by_id("layout") is .None { fail BadTree { reason: "hud.json has no `layout` widget." } }
-    for e in ELEMENTS {
-        // Groups come back with their members.
-        if e.class().is_empty() || e == .ItemTimers || e == .Powerups || !d.members(e).is_empty() { continue }
-        adopt(mut d, spare, e)
-    }
-    for e in [Element.ItemTimers, Element.Powerups] {
-        if d.members(e).is_empty() { adopt(mut d, spare, e) }
+    let spare = closest_preset(d.sheet)
+    for ix in 0..spare.nodes.len() {
+        if can_hide(spare.nodes[ix].class) && !has_twin(d.tree, spare.nodes[ix]) { restore(mut d, spare, ix) }
     }
     d
 }
 
-/// Copies an entry's widgets from `spare`, switched off, beside its natural neighbours.
-priv fn adopt(mut d: Doc, spare: Doc, e: Element) {
-    let from = spare.members(e)
-    if from.is_empty() { return }
-    let home = d.tree.by_id("layout") ?? 0
-    let source = from[0]
-    let beside: Option<Element> = match e {
-        .Health | .Armor | .Ammo => .Some(.Vitals)
-        .Frags | .Deaths => .Some(.Scores)
-        _ => .None
-    }
-    if beside is .Some(group) {
-        let g = d.members(group)
-        if !g.is_empty() { home = g[0] }
-    } else {
-        source = spare.tree.anchor_of(source)
-        // The clock and item timers share an anchor; bring only the widget when the anchor exists.
-        if d.tree.by_id(spare.tree.nodes[source].id) is .Some(at) {
-            if !spare.tree.nodes[source].id.is_empty() {
-                home = at
-                source = from[0]
-            }
-        }
-    }
-    let _ = graft(mut d.tree, spare.tree, source, home, true)
+/// The classes the widget list switches on and off.
+priv fn can_hide(class: str) -> bool {
+    for e in ELEMENTS { if !class.is_empty() && e.class() == class { return true } }
+    false
 }
 
-priv fn graft(mut t: Tree, from: Tree, ix: u64, home: u64, off: bool) -> u64 {
-    let n = from.nodes[ix].clone()
+/// What tells widgets of one class apart: the stat, item, powerup or team they show.
+priv fn subject_of(n: Node) -> str {
+    for key in ["stat", "powerup", "item", "team"] { if !n.inlet(key).is_empty() { return n.word(key) } }
+    default_word(n.class)
+}
+
+priv fn has_twin(t: Tree, n: Node) -> bool {
+    for m in t.nodes { if m.class == n.class && subject_of(m) == subject_of(n) { return true } }
+    false
+}
+
+/// The preset a pack was built like: the one its stylesheet fits best. Rules for widgets that were
+/// hidden are still there to tell. The plainest preset wins a tie.
+priv fn closest_preset(sheet: Sheet) -> Tree {
+    let best = Tree {}
+    let most: u64 = 0
+    for p in [Preset.Competitive, Preset.Default, Preset.Chrome] {
+        let t = p.doc().tree.clone()
+        let hits = selectors_used(t, sheet)
+        if best.nodes.is_empty() || hits > most {
+            most = hits
+            best = move t
+        }
+    }
+    best
+}
+
+/// Puts back a widget the pack leaves out, switched off, with the containers it needs and at its
+/// usual place among its siblings.
+priv fn restore(mut d: Doc, spare: Tree, ix: u64) {
+    let chain: Vec<u64> = []
+    let at = spare.nodes[ix].parent
+    while at != NONE && at != 0 && spare.nodes[at].id != "layout" {
+        chain.push(at)
+        at = spare.nodes[at].parent
+    }
+    chain.reverse()
+    let home = d.tree.by_id("layout") ?? 0
+    for c in chain {
+        let found = stand_in(d, spare, c, home)
+        home = match found {
+            .Some(i) => i
+            .None => insert(mut d.tree, spare, c, home)
+        }
+    }
+    let _ = insert(mut d.tree, spare, ix, home)
+}
+
+/// The pack's own container for one of the preset's.
+priv fn stand_in(d: Doc, spare: Tree, c: u64, home: u64) -> Option<u64> {
+    let n = spare.nodes[c]
+    if !n.id.is_empty() {
+        if d.tree.by_id(n.id) is .Some(i) { return .Some(i) }
+        // A pack may name its groups differently.
+        let group: Option<Element> = if n.id == "vitals" { .Some(.Vitals) } else if n.id == "stats" { .Some(.Scores) } else { .None }
+        if group is .Some(e) {
+            let g = d.members(e)
+            if !g.is_empty() { return .Some(g[0]) }
+        }
+        return .None
+    }
+    // An unnamed wrapper stays in the pack when its widget is hidden, and keeps its place.
+    for k in d.tree.nodes[home].kids {
+        let m = d.tree.nodes[k]
+        if m.id.is_empty() && m.class == n.class && m.classes == n.classes && m.kids.is_empty() { return .Some(k) }
+    }
+    .None
+}
+
+/// Whether a widget in the pack plays the part of one in the preset.
+priv fn plays(t: Tree, i: u64, spare: Tree, j: u64) -> bool {
+    let a = t.nodes[i]
+    let b = spare.nodes[j]
+    if a.class != b.class || a.id != b.id || a.classes != b.classes || a.kids.len() != b.kids.len() && b.id.is_empty() { return false }
+    if !b.id.is_empty() { return true }
+    if subject_of(a) != subject_of(b) { return false }
+    for k in 0..b.kids.len() { if !plays(t, a.kids[k], spare, b.kids[k]) { return false } }
+    true
+}
+
+/// Adds a childless copy of a preset widget under `home`, before whichever sibling follows it there.
+priv fn insert(mut t: Tree, spare: Tree, ix: u64, home: u64) -> u64 {
+    let n = spare.nodes[ix].clone()
     n.kids = []
+    n.off = true
     // Two widgets with one identifier would share a selector.
     if !n.id.is_empty() && t.by_id(n.id) is .Some(_) { n.id = "${n.id}2" }
-    n.off = off
     let me = t.add(home, move n)
-    for k in from.nodes[ix].kids { let _ = graft(mut t, from, k, me, false) }
+    let peers = spare.nodes[spare.nodes[ix].parent].kids.clone()
+    let mine: u64 = 0
+    for i in 0..peers.len() { if peers[i] == ix { mine = i } }
+    let kids: Vec<u64> = []
+    let placed = false
+    for k in t.nodes[home].kids {
+        if k == me { continue }
+        if !placed {
+            for i in mine + 1..peers.len() {
+                if !placed && plays(t, k, spare, peers[i]) {
+                    kids.push(me)
+                    placed = true
+                }
+            }
+        }
+        kids.push(k)
+    }
+    if !placed { kids.push(me) }
+    t.nodes[home].kids = move kids
     me
 }

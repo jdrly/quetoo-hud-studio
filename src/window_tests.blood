@@ -79,7 +79,9 @@ test "translucent colours land where Quetoo's sRGB blending puts them" {
 
 test "the controls under the preview and in the toolbar fit the smallest window" {
     let s = State.new()
-    send(mut s, .Name("chrome"))
+    // A folder name the studio wouldn't write shows its longest hint.
+    s.name = "My HUD"
+    assert name_hint(s.name).contains("a-z") && name_hint("chrome") == "Name taken"
     for m in [Mode.Hud, Mode.Crosshair] {
         send(mut s, .Show(m))
         let w = ui.Scene.open<Msg>(1024, MIN_W, MIN_H)

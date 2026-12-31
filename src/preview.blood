@@ -134,7 +134,7 @@ priv const TARGETS: [Element; 16] = [
     .Health, .Armor, .Ammo, .Frags, .Deaths, .TeamScores,
 ]
 
-fn hud_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+priv fn hud_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let (sw, _) = SCREENS[s.screen]
     let k = size.w / sw.to_f32()
     let frame = v.style(ui.Style { clip_children: true })
@@ -191,7 +191,7 @@ pub const CROSSHAIR_PT: f32 = 32.0
 
 priv const INSET_W: f32 = 208.0
 
-fn crosshair_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+priv fn crosshair_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let frame = v.style(ui.Style { clip_children: true })
     v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: frame }) { mut v =>
         backdrop(mut v, "backdrop", s, size)

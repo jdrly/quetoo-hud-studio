@@ -4,7 +4,7 @@ namespace hud_studio
 pub const WINDOW: ui.app.Main = ui.app.MAIN
 
 /// Writes a refusal into the dialog the user sees.
-fn show_refusal(mut s: State, r: Refused) {
+priv fn show_refusal(mut s: State, r: Refused) {
     s.dialog = match r {
         .Invalid { issues } => {
             let lines: Vec<str> = []
@@ -22,7 +22,7 @@ pub fn rescan(mut s: State, root: str) needs { std.sys.Fs } {
 }
 
 /// Installs the HUD, or asks first when that would replace a pack the user didn't open.
-fn install_hud(mut s: State, root: str, overwrite: bool) needs { std.sys.Fs } {
+priv fn install_hud(mut s: State, root: str, overwrite: bool) needs { std.sys.Fs } {
     if !overwrite && s.name != s.opened && s.packs.contains(s.name) {
         s.dialog = .ReplacePack
         return
@@ -35,7 +35,7 @@ fn install_hud(mut s: State, root: str, overwrite: bool) needs { std.sys.Fs } {
     } catch { r => show_refusal(mut s, r) }
 }
 
-fn install_slot(mut s: State, root: str, overwrite: bool) needs { std.sys.Fs } {
+priv fn install_slot(mut s: State, root: str, overwrite: bool) needs { std.sys.Fs } {
     let .Some(n) = parse_slot(s.slot) else { return }
     let state = s.slots.state(n)
     if !overwrite && n != s.own_slot && (state == .Svg || state == .Stock) {

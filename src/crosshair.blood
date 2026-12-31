@@ -110,7 +110,8 @@ pub fn Shape.start(s: Shape) -> Crosshair {
 pub fn Crosshair.reach(c: Crosshair) -> f32 {
     let dot = c.dot + c.outline
     let body = match c.shape {
-        .RingDot | .ArcsDot | .ArcsPlus => c.radius + c.thickness * 0.5 + c.outline
+        .RingDot | .ArcsDot => c.radius + c.thickness * 0.5 + c.outline
+        .ArcsPlus => std.num.max<f32>(c.radius + c.thickness * 0.5, c.arm) + c.outline
         .Cross => c.gap + c.arm + c.outline
         .Ticks => c.radius + c.outline
         .SquareDot => 0.0
@@ -243,10 +244,11 @@ pub fn read_crosshair(text: str) -> Option<Crosshair> {
     if end == text.len() { return .None }
     let words = squash(text[at + MARK.len()..end]).split(" ")
     if words.len() != 7 { return .None }
+    let shape = std.num.parse_u64(words[0]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if shape >= SHAPES.len() { return .None }
     let nums: Vec<f32> = []
     for w in words { nums.push((std.num.parse_f64(w) catch { std.Malformed { .. } => return .None }).to_f32()) }
-    if nums[0] < 0.0 || nums[0] > 6.0 { return .None }
-    let c = Crosshair { shape: SHAPES[nums[0].to_u64()] }
+    let c = Crosshair { shape: SHAPES[shape] }
     let dims: [Dim; 6] = [.Radius, .Thickness, .Dot, .Gap, .Arm, .Outline]
     for i in 0..6u64 { c.set(dims[i], nums[i + 1]) }
     .Some(c)

@@ -8,7 +8,7 @@ Native macOS editor for Quetoo HUD packs and crosshairs, written in Blood. This 
   It is the official skill, copied from the pinned release, so it wins over what you remember of the language.
 - Look APIs up in the toolchain: `blood guide ui`, `blood pkg search <word>`, `blood map --sig 'ui.kit.*'`,
   `blood show --docs <symbol>`. Add a first-party package (`svg`, `image`, `color`, `ui.desktop`) before writing a helper.
-- Finish with `blood check && blood lint && blood test`. Tests run `draw` and `on` headless with `ui.Scene` and `ui.FakeShell`.
+- Finish with `scripts/check.sh` (visibility, `blood check`, `blood lint`, `blood test`). Tests run `draw` and `on` headless with `ui.Scene` and `ui.FakeShell`.
 - Mark every item `pub` or `priv`.
 - Some `pkg/ui` options compile and then do nothing on macOS. After a visual change, render a PNG with `--headless-render`
   and look at it. Read [docs/blood-macos-setup.md](docs/blood-macos-setup.md) before designing canvas, image, SVG, text, colour,

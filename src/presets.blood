@@ -219,6 +219,7 @@ priv const CSS_CHROME: str = """
   alignment: top-right; autoresizing-mask: contain; axis: horizontal; background-color: #1e4e62e6;
   background-gradient-color: #08151acc; background-gradient-angle: 270; corner-cut: 18 0 0 0; padding: 10 30 12 48; spacing: 12;
 }
+#hud #stats .divider { alignment: middle; width: 1; height: 44; background-color: #8fc7dc47; }
 #hud #stats CounterView { alignment: middle; min-width: 88; }
 #hud #stats CounterView > .caption, #hud #stats CounterView > .value { alignment: center; }
 #hud #stats .number { font-family: M PLUS U; font-size: 30; }
@@ -292,6 +293,11 @@ pub fn Preset.doc(p: Preset) -> Doc {
         .Competitive => (JSON_VITALS_COMPACT, CSS_COMPETITIVE)
     }
     let json = "$JSON_HEAD$vitals"
+    if p == .Chrome {
+        // Chrome draws a thin line between the two counters.
+        let deaths = "{\"class\": \"CounterView\", \"identifier\": \"deaths\""
+        json = json.replace(deaths, "{\"classNames\": [\"divider\"]}, $deaths")
+    }
     let base = parse_css(CSS_BASE)
     let own = parse_css(css)
     // Merging puts these over the shared rules, so a preset only states its differences.
