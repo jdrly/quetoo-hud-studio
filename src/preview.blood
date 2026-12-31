@@ -119,7 +119,7 @@ priv fn content(mut v: ui.View<Msg>, ix: u64, n: Live, k: f32, icons: Vec<ui.Ima
 priv fn backdrop(mut v: ui.View<Msg>, key: str, s: State, size: ui.Size) {
     let ix: u64 = 0
     for i in 0..4u64 { if BACKDROPS[i] == s.backdrop { ix = i } }
-    if ix < s.pictures.backdrops.len() {
+    if ix < s.pictures.backdrops.len() && !s.pictures.backdrops[ix].is_none() {
         v.image(key, size, s.pictures.backdrops[ix])
     } else {
         let st = v.style(ui.Style { bg: .Some(ui.Color.srgb(40u8, 44u8, 50u8, 1.0)) })

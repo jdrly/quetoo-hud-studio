@@ -54,6 +54,17 @@ pub struct Look {
     pub family: u64 = 0
     pub size: i64 = 16
     pub letters: LetterCase = .None
+    /// `font-style` as bits, one per name in `STYLES`. The preview doesn't draw it, but a move keeps it.
+    pub styles: u64 = 0
+}
+
+/// Bits of `Look.styles`, lowest first.
+pub const STYLES: [str; 4] = ["bold", "italic", "underline", "strikethrough"]
+
+pub fn style_name(bits: u64) -> str {
+    let out: Vec<str> = []
+    for i in 0..4u64 { if bits >> i & 1 == 1 { out.push(STYLES[i].clone()) } }
+    if out.is_empty() { "regular" } else { std.text.join(out, " | ") }
 }
 
 pub fn Look.is_cut(k: Look) -> bool { k.cut != Edges {} }
@@ -152,6 +163,10 @@ pub fn Look.apply(mut k: Look, name: str, value: str) {
         "border-color" => k.border = parse_color(value) ?? k.border
         "color" => k.color = parse_color(value) ?? k.color
         "font-family" => k.family = family_index(value) ?? 0
+        "font-style" => {
+            k.styles = 0
+            for raw in value.split("|") { for i in 0..4u64 { if raw.trim() == STYLES[i] { k.styles += 1 << i } } }
+        }
         "text-transform" => k.letters = match value {
             "uppercase" => .Upper
             "lowercase" => .Lower

@@ -23,6 +23,19 @@ pub fn Element.group(e: Element) -> Option<Element> {
     }
 }
 
+/// Whether an entry's widget is still inside a group's own stack.
+pub fn Doc.sits_in(d: Doc, e: Element, group: Element) -> bool {
+    let mine = d.members(e)
+    let theirs = d.members(group)
+    if mine.is_empty() || theirs.is_empty() { return false }
+    let at = mine[0]
+    while at != NONE {
+        if at == theirs[0] { return true }
+        at = d.tree.nodes[at].parent
+    }
+    false
+}
+
 /// What a drag on an entry takes along.
 @derive(Copy, Eq, Show)
 priv enum Grip {
@@ -134,6 +147,7 @@ priv fn changes(a: Look, b: Look) -> Vec<Decl> {
     if a.border != b.border { put_decl(mut out, "border-color", a.border.hex()) }
     if a.color != b.color { put_decl(mut out, "color", a.color.hex()) }
     if a.family != b.family { put_decl(mut out, "font-family", FAMILIES[a.family]) }
+    if a.styles != b.styles { put_decl(mut out, "font-style", style_name(a.styles)) }
     if a.sideways != b.sideways { put_decl(mut out, "axis", if a.sideways { "horizontal" } else { "vertical" }) }
     if a.reversed != b.reversed { put_decl(mut out, "reversed", if a.reversed { "true" } else { "false" }) }
     if a.stretch != b.stretch { put_decl(mut out, "stretch", if a.stretch { "true" } else { "false" }) }

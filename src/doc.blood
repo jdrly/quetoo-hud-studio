@@ -87,14 +87,9 @@ pub fn Doc.members(d: Doc, e: Element) -> Vec<u64> {
         .Ammo => t.find("StatView", "stat", "ammo")
         .Frags => t.find("CounterView", "stat", "frags")
         .Deaths => t.find("CounterView", "stat", "deaths")
-        .Vitals => match t.find("StatView", "stat", "health") {
-            .Some(i) => stack_above(t, i)
-            .None => t.by_id("vitals")
-        }
-        .Scores => match t.find("CounterView", "stat", "frags") {
-            .Some(i) => stack_above(t, i)
-            .None => t.by_id("stats")
-        }
+        // Either widget may have been moved out. Ammo doesn't count: corner packs give it a stack of its own.
+        .Vitals => first_stack(t, "StatView", ["health", "armor"], "vitals")
+        .Scores => first_stack(t, "CounterView", ["frags", "deaths"], "stats")
         .ItemTimers => match t.find("ItemTimerView", "", "") {
             .Some(i) => stack_above(t, i)
             .None => .None
@@ -115,6 +110,14 @@ pub fn Doc.members(d: Doc, e: Element) -> Vec<u64> {
         .Some(i) => [i]
         .None => []
     }
+}
+
+/// The stack around the first of `stats` that still sits in one, else the widget called `id`.
+priv fn first_stack(t: Tree, class: str, stats: [str], id: str) -> Option<u64> {
+    for s in stats {
+        if t.find(class, "stat", s) is .Some(i) && stack_above(t, i) is .Some(g) { return .Some(g) }
+    }
+    t.by_id(id)
 }
 
 /// The nearest `StackView` holding a widget, short of `#layout`.
@@ -454,12 +457,18 @@ priv fn stand_in(d: Doc, spare: Tree, c: u64, home: u64) -> Option<u64> {
         }
         return .None
     }
-    // An unnamed wrapper stays in the pack when its widget is hidden, and keeps its place.
-    for k in d.tree.nodes[home].kids {
-        let m = d.tree.nodes[k]
-        if m.id.is_empty() && m.class == n.class && m.classes == n.classes && m.kids.is_empty() { return .Some(k) }
+    // An unnamed wrapper stays in the pack when its widget is hidden, and keeps its place. Several can
+    // be empty at once, so the one in the preset's own position comes first.
+    let peers = spare.nodes[n.parent].kids
+    let found: Option<u64> = .None
+    let kids = d.tree.nodes[home].kids
+    for i in 0..kids.len() {
+        let m = d.tree.nodes[kids[i]]
+        if !m.id.is_empty() || m.class != n.class || m.classes != n.classes || !m.kids.is_empty() { continue }
+        if i < peers.len() && peers[i] == c { return .Some(kids[i]) }
+        if found is .None { found = .Some(kids[i]) }
     }
-    .None
+    found
 }
 
 /// Whether a widget in the pack plays the part of one in the preset.

@@ -602,6 +602,46 @@ test "taking one vital out leaves the others where they are" {
     assert a1.x - h1.x == a0.x - h0.x && h1 != h0
 }
 
+test "a group stays reachable after one of its widgets moves out" {
+    let c = on_screen(1920, 1080)
+    for p in ALL_PRESETS {
+        for (out, left, group) in [(Element.Health, Element.Armor, Element.Vitals), (.Armor, .Health, .Vitals), (.Frags, .Deaths, .Scores), (.Deaths, .Frags, .Scores)] {
+            let d = p.doc()
+            let whole = d.members(group)
+            let g = grip(d, c.lay(d), out)
+            let .Some(place) = d.lift(c, out) else { assert false; return }
+            d.move_to(c, place, 700, 300)
+            assert d.has(group) && d.shows(group) && d.members(group) == whole
+            assert d.sits_in(left, group) && d.sits_in(out, group) == (g is .Some(.Whole(_)))
+            // Hiding the group leaves the widget that moved out alone.
+            d.show(group, false)
+            assert !d.shows(left) && d.shows(out) == (g is .Some(.Apart(_)))
+            assert reopen(d).has(group)
+        }
+    }
+}
+
+test "a hidden vital goes back to its own column when another column is empty too" {
+    let c = on_screen(1920, 1080)
+    let d = Preset.Default.doc()
+    let .Some(place) = d.lift(c, .Ammo) else { assert false; return }
+    d.move_to(c, place, 100, 100)
+    let want = d.frame_of(c.lay(d), .Armor)
+    d.show(.Armor, false)
+    let back = reopen(d)
+    back.show(.Armor, true)
+    assert back.frame_of(c.lay(back), .Armor) == want
+}
+
+test "a hand-written font style survives leaving the group" {
+    let c = on_screen(1920, 1080)
+    let d = Preset.Default.doc()
+    d.sheet.set("#hud #vitals .number", "font-style", "bold | italic")
+    let .Some(_) = d.lift(c, .Armor) else { assert false; return }
+    assert d.sheet.own("#hud #layout #armor .number", "font-style") == .Some("bold | italic")
+    assert check_pack("a", pack_files("a", d)).is_empty()
+}
+
 test "anchors and width put a moved group against the screen edge" {
     let c = on_screen(1920, 1080)
     let d = Preset.Default.doc()

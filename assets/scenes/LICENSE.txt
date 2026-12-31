@@ -5,4 +5,4 @@ Quetoo game data (https://github.com/jdolan/quetoo-data), CC BY-SA 4.0.
 arena.jpg    map "The Edge" by Panjoo; cropped
 enemy.jpg    map "The Edge" by Panjoo, player model "enforcer" with a plain green skin; cropped
 dark.jpg     map "The Slimy Place" by Panjoo; cropped
-bright.jpg   map "Gehenna" by Steve "Jester" Veihl (CC BY 3.0); cropped and brightened
+bright.jpg   map "Gehenna" by Steve "Jester" Veihl (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/); cropped and brightened

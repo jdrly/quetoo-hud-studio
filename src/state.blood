@@ -186,7 +186,7 @@ pub fn State.step(s: State) -> i64 { GRIDS[s.grid_size] }
 
 /// What the pointer moves when it goes down on `e`: the picked group, when `e` belongs to it.
 priv fn State.grabbed(s: State, e: Element) -> Element {
-    if e.group() is .Some(g) && g == s.element { g } else { e }
+    if e.group() is .Some(g) && g == s.element && s.work.doc.sits_in(e, g) { g } else { e }
 }
 
 /// Follows the pointer. The first movement lifts the widget and starts one undo step.

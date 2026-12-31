@@ -77,6 +77,8 @@ test "translucent colours land where Quetoo's sRGB blending puts them" {
     }
 }
 
+priv const SPARE: f32 = 20.0
+
 test "the controls under the preview and in the toolbar fit the smallest window" {
     let s = State.new()
     // A folder name the studio wouldn't write shows its longest hint.
@@ -91,7 +93,11 @@ test "the controls under the preview and in the toolbar fit the smallest window"
         let .Some(room) = w.rect_of(stage) else { assert false; return }
         for at in ["dock", "tools"] {
             for name in ["back", "rule-1", "scene", "rule-2", "screen", "zoom", "grid", "snap", "size"] {
-                if w.rect_of(stage.child(at).child(name)) is .Some(r) { assert r.x >= room.x && r.x + r.w <= room.x + room.w }
+                // The test font runs narrower than the real one, so the bars need room to spare.
+                if w.rect_of(stage.child(at).child(name)) is .Some(r) {
+                    let spare: f32 = if at == "dock" { SPARE } else { 0.0 }
+                    assert r.x >= room.x + spare && r.x + r.w <= room.x + room.w - spare
+                }
             }
         }
         let .Some(install) = w.rect_of(bar().child("install")) else { assert false; return }
@@ -361,6 +367,19 @@ test "a drag moves the picked group, and a click picks the widget inside it" {
     send(mut s, .Grab(.Health))
     send(mut s, .Drop)
     assert s.element == .Health
+}
+
+test "a widget that left its group no longer moves with it" {
+    let s = State.new()
+    send(mut s, .Grab(.Health))
+    send(mut s, .Drag { dx: 0, dy: -300 })
+    send(mut s, .Drop)
+    send(mut s, .Pick(.Vitals))
+    let armor = spot_of(s, .Armor)
+    send(mut s, .Grab(.Health))
+    send(mut s, .Drag { dx: 10, dy: 0 })
+    send(mut s, .Drop)
+    assert s.element == .Health && spot_of(s, .Armor) == armor
 }
 
 test "4K lays the HUD out on 3840 by 2160" {
