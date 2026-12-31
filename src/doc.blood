@@ -1,0 +1,362 @@
+/// A HUD being edited: its widget tree and stylesheet, and the parts the inspector can reach.
+namespace hud_studio
+
+@derive(Eq, Show)
+pub struct Doc { pub tree: Tree = Tree {}, pub sheet: Sheet = Sheet {} }
+
+/// The entries of the widget list.
+@derive(Copy, Eq, Show)
+pub enum Element {
+    Screen, AllText, Vitals, Health, Armor, Ammo, Timer, Scores, Frags, Deaths, TeamScores,
+    ItemTimers, Powerups, WeaponBar, Pickup, TargetName, Fps, Ping
+}
+
+pub const ELEMENTS: [Element; 18] = [
+    .Screen, .AllText, .Vitals, .Health, .Armor, .Ammo, .Timer, .Scores, .Frags, .Deaths, .TeamScores,
+    .ItemTimers, .Powerups, .WeaponBar, .Pickup, .TargetName, .Fps, .Ping,
+]
+
+pub fn Element.title(e: Element) -> str {
+    match e {
+        .Screen => "Screen Edge"
+        .AllText => "All Text"
+        .Vitals => "Vitals"
+        .Health => "Health"
+        .Armor => "Armor"
+        .Ammo => "Ammo"
+        .Timer => "Timer"
+        .Scores => "Scores"
+        .Frags => "Frags"
+        .Deaths => "Deaths"
+        .TeamScores => "Team Scores"
+        .ItemTimers => "Item Timers"
+        .Powerups => "Powerups"
+        .WeaponBar => "Weapon Bar"
+        .Pickup => "Pickup"
+        .TargetName => "Target Name"
+        .Fps => "FPS"
+        .Ping => "Ping"
+    }
+}
+
+/// Entries shown inset under the group they belong to.
+pub fn Element.nested(e: Element) -> bool {
+    e == .Health || e == .Armor || e == .Ammo || e == .Frags || e == .Deaths || e == .TeamScores
+}
+
+/// The Quetoo class behind an entry, or "" for entries that are always present.
+pub fn Element.class(e: Element) -> str {
+    match e {
+        .Health | .Armor | .Ammo => "StatView"
+        .Timer => "TimeView"
+        .Frags | .Deaths => "CounterView"
+        .TeamScores => "TeamScoreView"
+        .ItemTimers => "ItemTimerView"
+        .Powerups => "PowerupView"
+        .WeaponBar => "WeaponBarView"
+        .Pickup => "PickupView"
+        .TargetName => "TargetNameView"
+        .Fps => "FpsView"
+        .Ping => "PingView"
+        _ => ""
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PartKind { Box, Stack, Text, Icon }
+
+/// One styleable piece of an entry, and the selector that reaches it.
+@derive(Eq, Show)
+pub struct Part {
+    pub label: str
+    pub kind: PartKind
+    pub selector: str
+    /// The game writes this text's colour itself.
+    pub locked: bool = false
+    /// Sits straight in `#layout`, so its alignment is a screen anchor.
+    pub anchor: bool = false
+}
+
+/// The widgets an entry stands for, first one first.
+pub fn Doc.members(d: Doc, e: Element) -> Vec<u64> {
+    let t = d.tree
+    let one: Option<u64> = match e {
+        .Screen => t.by_id("layout")
+        .Health => t.find("StatView", "stat", "health")
+        .Armor => t.find("StatView", "stat", "armor")
+        .Ammo => t.find("StatView", "stat", "ammo")
+        .Frags => t.find("CounterView", "stat", "frags")
+        .Deaths => t.find("CounterView", "stat", "deaths")
+        .Vitals => match t.find("StatView", "stat", "health") {
+            .Some(i) => stack_above(t, i)
+            .None => .None
+        }
+        .Scores => match t.find("CounterView", "stat", "frags") {
+            .Some(i) => stack_above(t, i)
+            .None => .None
+        }
+        .ItemTimers => match t.find("ItemTimerView", "", "") {
+            .Some(i) => stack_above(t, i)
+            .None => .None
+        }
+        .Powerups => match t.find("PowerupView", "", "") {
+            .Some(i) => stack_above(t, i)
+            .None => .None
+        }
+        .TeamScores => {
+            let all: Vec<u64> = []
+            for i in 0..t.nodes.len() { if t.nodes[i].class == "TeamScoreView" { all.push(i) } }
+            return all
+        }
+        .AllText => .None
+        _ => t.find(e.class(), "", "")
+    }
+    match one {
+        .Some(i) => [i]
+        .None => []
+    }
+}
+
+/// The nearest `StackView` holding a widget, short of `#layout`.
+priv fn stack_above(t: Tree, ix: u64) -> Option<u64> {
+    let at = t.nodes[ix].parent
+    while at != NONE && at != 0 && t.nodes[at].id != "layout" {
+        if t.nodes[at].class == "StackView" { return .Some(at) }
+        at = t.nodes[at].parent
+    }
+    .None
+}
+
+pub fn Doc.shows(d: Doc, e: Element) -> bool {
+    if e == .Screen || e == .AllText { return true }
+    for m in d.members(e) { if d.tree.shown(m) { return true } }
+    false
+}
+
+/// Whether an entry can be left out of the pack.
+pub fn Element.optional(e: Element) -> bool { e != .Screen && e != .AllText }
+
+/// Switches an entry on or off by adding or dropping its widgets. Quetoo writes `visibility`
+/// on most widgets every frame, so hiding them from CSS would not last.
+pub fn Doc.show(mut d: Doc, e: Element, on: bool) {
+    for m in d.members(e) {
+        d.tree.nodes[m].off = !on
+        // Showing a child is no use while its group is off.
+        if on {
+            let at = d.tree.nodes[m].parent
+            while at != NONE {
+                d.tree.nodes[at].off = false
+                at = d.tree.nodes[at].parent
+            }
+        }
+    }
+}
+
+/// The parts of an entry, most used first.
+pub fn Doc.parts(d: Doc, e: Element) -> Vec<Part> {
+    if e == .AllText {
+        return [
+            Part { label: "Text", kind: .Text, selector: "#hud Text" },
+            Part { label: "Numbers", kind: .Text, selector: "#hud .number" },
+            Part { label: "Captions", kind: .Text, selector: "#hud .caption" },
+        ]
+    }
+    let found = d.members(e)
+    if found.is_empty() { return [] }
+    let ix = found[0]
+    let t = d.tree
+    let sel = t.selector(ix)
+    let top = t.anchor_of(ix)
+    let out: Vec<Part> = []
+    let outer = t.selector(top)
+    let group: PartKind = if is_a(t.nodes[top].class, "StackView") { .Stack } else { .Box }
+    match e {
+        .Screen => out.push(Part { label: "Edge", kind: .Box, selector: sel })
+        .Vitals | .Scores => out.push(Part { label: "Group", kind: .Stack, selector: sel, anchor: ix == top })
+        .Health | .Armor | .Ammo => {
+            out.push(Part { label: "Number", kind: .Text, selector: "$sel .number", locked: true })
+            out.push(Part { label: "Card", kind: .Stack, selector: sel.clone(), anchor: ix == top })
+            out.push(Part { label: "Icon", kind: .Icon, selector: "$sel ImageView" })
+            out.push(Part { label: "Caption", kind: .Text, selector: "$sel .caption" })
+            // A corner pack keeps ammo in a card of its own, which no other entry reaches.
+            if e == .Ammo && top != ix && t.nodes[top].kids.len() == 1 {
+                out.push(Part { label: "Group", kind: group, selector: outer, anchor: true })
+            }
+        }
+        .Timer | .Fps | .Ping | .Frags | .Deaths | .TeamScores => {
+            out.push(Part { label: "Number", kind: .Text, selector: "$sel .value", locked: e == .TeamScores })
+            out.push(Part { label: "Caption", kind: .Text, selector: "$sel .caption" })
+            out.push(Part { label: "Card", kind: .Stack, selector: sel.clone(), anchor: ix == top })
+            if e == .Timer && top != ix {
+                out.push(Part { label: "Position", kind: group, selector: outer, anchor: true })
+            }
+        }
+        .ItemTimers | .Powerups => {
+            let card = "$sel ${e.class()}"
+            out.push(Part { label: "Group", kind: .Stack, selector: sel.clone(), anchor: ix == top })
+            out.push(Part { label: "Card", kind: .Stack, selector: card.clone() })
+            out.push(Part { label: "Number", kind: .Text, selector: "$card .number", locked: true })
+            out.push(Part { label: "Icon", kind: .Icon, selector: "$card ImageView" })
+        }
+        .WeaponBar => {
+            out.push(Part { label: "Bar", kind: .Stack, selector: sel.clone(), anchor: ix == top })
+            out.push(Part { label: "Slots", kind: .Stack, selector: "$sel > StackView" })
+            out.push(Part { label: "Slot", kind: .Box, selector: "$sel .slot" })
+            out.push(Part { label: "Selected", kind: .Box, selector: "$sel .slot.selected" })
+            out.push(Part { label: "Icon", kind: .Icon, selector: "$sel .slot ImageView" })
+            out.push(Part { label: "Name", kind: .Text, selector: "$sel > Text" })
+        }
+        .Pickup => {
+            out.push(Part { label: "Card", kind: .Stack, selector: sel.clone(), anchor: ix == top })
+            out.push(Part { label: "Text", kind: .Text, selector: "$sel > Text" })
+            out.push(Part { label: "Icon", kind: .Icon, selector: "$sel ImageView" })
+            if top != ix { out.push(Part { label: "Position", kind: group, selector: outer, anchor: true }) }
+        }
+        .TargetName => {
+            out.push(Part { label: "Text", kind: .Text, selector: sel.clone() })
+            if top != ix { out.push(Part { label: "Position", kind: group, selector: outer, anchor: true }) }
+        }
+        .AllText => {}
+    }
+    out
+}
+
+/// State classes the game adds at run time, as the more specific selector that styles them.
+priv fn state_twins(selector: str) -> Vec<str> {
+    if selector.ends_with(" .slot") { return ["$selector.selected"] }
+    if selector.ends_with("#ping .value") { return ["$selector.lagging"] }
+    []
+}
+
+/// Sets a property, keeping the look of run-time states (the selected slot, a lagging ping) that a
+/// new, stronger rule would otherwise cover.
+pub fn Doc.set(mut d: Doc, selector: str, name: str, value: str) {
+    for twin in state_twins(selector) {
+        if d.sheet.own(twin, name) is .Some(_) { continue }
+        let held = weakest_value(d.sheet, twin, name)
+        if held is .Some(v) { d.sheet.set(twin, name, v) }
+    }
+    d.sheet.set(selector, name, value)
+}
+
+/// What another rule aimed at the same state class gives `name`, such as a stock `#hud .slot.selected`.
+priv fn weakest_value(sheet: Sheet, twin: str, name: str) -> Option<str> {
+    let dot = twin.len()
+    for i in 0..twin.len() { if twin.byte(i) == '.' { dot = i } }
+    let state = twin[dot..twin.len()]
+    let found: Option<str> = .None
+    for r in sheet.rules {
+        for s in r.selectors {
+            if !s.ends_with(state) { continue }
+            for dcl in r.decls { if dcl.name == name { found = .Some(dcl.value.clone()) } }
+        }
+    }
+    found
+}
+
+/// Rounded corners and angled edges exclude each other in Quetoo's renderer.
+pub fn Doc.set_radius(mut d: Doc, selector: str, radius: i64) {
+    d.set(selector, "corner-cut", "0")
+    d.set(selector, "border-radius", std.text.show(radius))
+}
+
+pub fn Doc.set_cut(mut d: Doc, selector: str, cut: Edges) {
+    d.set(selector, "border-radius", "0")
+    d.set(selector, "corner-cut", cut.show_edges())
+}
+
+/// One value when all sides agree, else all four. Quetoo aborts on two or three.
+pub fn Edges.show_edges(e: Edges) -> str {
+    if e.a == e.b && e.b == e.c && e.c == e.d { return std.text.show(e.a) }
+    "${e.a} ${e.b} ${e.c} ${e.d}"
+}
+
+/// Views that live beside `#hud` and that a pack has to style from outside it.
+pub const SIBLINGS: [str; 5] = ["NotifyView", "ChatView", "VoiceView", "DemoControlsView", "CameraControlsView"]
+
+/// Whether a selector stays inside the HUD, so it can't restyle Quetoo's menus.
+pub fn is_scoped(text: str) -> bool {
+    let .Some(sel) = parse_selector(text) else { return false }
+    for s in sel.seqs[0].parts {
+        if s.kind == .Id && s.name == "hud" { return true }
+        if s.kind == .Type { for v in SIBLINGS { if v == s.name { return true } } }
+    }
+    false
+}
+
+/// Scopes a hand-written selector. State rules on the root (`#hud.spectating x`) gain `#layout`, so
+/// they still outrank the plain rules that just gained `#hud`.
+priv fn scope_selector(text: str) -> str {
+    let .Some(sel) = parse_selector(text) else { return text.clone() }
+    if !is_scoped(text) { return "#hud $text" }
+    let words = text.split(" ")
+    if sel.seqs[0].parts.len() > 1 && words.len() > 1 && words[0].starts_with("#hud") && words[1] != "#layout" && words[1] != ">" {
+        return "${words[0]} #layout ${std.text.join(words.slice(1, words.len()), " ")}"
+    }
+    text.clone()
+}
+
+/// Reads a pack's files into an editable HUD: scopes loose rules, names unnamed vitals, and adds the
+/// widgets the pack leaves out as switched-off entries.
+pub fn read_pack(json: str, css: str) -> Doc fails { BadTree } {
+    let d = Doc { tree: parse_tree(json)?, sheet: parse_css(css).sheet.clone() }
+    for r in mut d.sheet.rules {
+        for s in mut r.selectors { s = scope_selector(s) }
+    }
+    d.sheet = d.sheet.merged()
+    let names: [(str, str); 3] = [("health", "health"), ("armor", "armor"), ("ammo", "ammoStat")]
+    for i in 0..3u64 {
+        if d.tree.find("StatView", "stat", names[i].0) is .Some(ix) {
+            if d.tree.nodes[ix].id.is_empty() { d.tree.nodes[ix].id = names[i].1.clone() }
+        }
+    }
+    let spare = Preset.Default.doc()
+    if d.tree.by_id("layout") is .None { fail BadTree { reason: "hud.json has no `layout` widget." } }
+    for e in ELEMENTS {
+        // Groups come back with their members.
+        if e.class().is_empty() || e == .ItemTimers || e == .Powerups || !d.members(e).is_empty() { continue }
+        adopt(mut d, spare, e)
+    }
+    for e in [Element.ItemTimers, Element.Powerups] {
+        if d.members(e).is_empty() { adopt(mut d, spare, e) }
+    }
+    d
+}
+
+/// Copies an entry's widgets from `spare`, switched off, beside its natural neighbours.
+priv fn adopt(mut d: Doc, spare: Doc, e: Element) {
+    let from = spare.members(e)
+    if from.is_empty() { return }
+    let home = d.tree.by_id("layout") ?? 0
+    let source = from[0]
+    let beside: Option<Element> = match e {
+        .Health | .Armor | .Ammo => .Some(.Vitals)
+        .Frags | .Deaths => .Some(.Scores)
+        _ => .None
+    }
+    if beside is .Some(group) {
+        let g = d.members(group)
+        if !g.is_empty() { home = g[0] }
+    } else {
+        source = spare.tree.anchor_of(source)
+        // The clock and item timers share an anchor; bring only the widget when the anchor exists.
+        if d.tree.by_id(spare.tree.nodes[source].id) is .Some(at) {
+            if !spare.tree.nodes[source].id.is_empty() {
+                home = at
+                source = from[0]
+            }
+        }
+    }
+    let _ = graft(mut d.tree, spare.tree, source, home, true)
+}
+
+priv fn graft(mut t: Tree, from: Tree, ix: u64, home: u64, off: bool) -> u64 {
+    let n = from.nodes[ix].clone()
+    n.kids = []
+    // Two widgets with one identifier would share a selector.
+    if !n.id.is_empty() && t.by_id(n.id) is .Some(_) { n.id = "${n.id}2" }
+    n.off = off
+    let me = t.add(home, move n)
+    for k in from.nodes[ix].kids { let _ = graft(mut t, from, k, me, false) }
+    me
+}

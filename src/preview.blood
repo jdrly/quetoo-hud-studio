@@ -1,4 +1,4 @@
-/// The preview stub: a 16:9 stage painted with canvas strokes.
+/// The live preview: the laid-out HUD over a backdrop, and the crosshair stage.
 namespace hud_studio
 
 priv const ASPECT: f32 = 1.7777778
@@ -7,50 +7,216 @@ priv const ASPECT: f32 = 1.7777778
 pub fn preview_size(w: f32, h: f32) -> ui.Size {
     let room_w = std.num.max<f32>(w, 0.0)
     let room_h = std.num.max<f32>(h, 0.0)
-    let fit_w = std.num.min<f32>(room_w, room_h * ASPECT)
-    ui.Size { w: fit_w, h: fit_w / ASPECT }
+    let fit_w = std.f32.floor(std.num.min<f32>(room_w, room_h * ASPECT))
+    ui.Size { w: fit_w, h: std.f32.floor(fit_w / ASPECT) }
 }
 
-priv fn preview(mut v: ui.View<Msg>, mode: Mode, size: ui.Size) {
-    let t = ui.Theme.dark()
-    let stage = v.style(ui.Style { bg: .Some(ui.Color.srgb(12u8, 14u8, 18u8, 1.0)), border_w: 1.0, border: .Some(t.border) })
-    // The box paints the stage: a canvas node ignores `bg` and `border` in its own style.
-    v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: stage }) { mut v =>
-        v.canvas_static("canvas", size) { mut c =>
-            match mode {
-                .Hud => paint_hud(mut c, size, t.muted)
-                .Crosshair => paint_crosshair(mut c, size, t.text)
+pub fn ink(c: Rgba) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, c.a.to_f32() / 255.0) }
+
+/// The opacity that looks like `alpha` does in Quetoo. The game blends sRGB values and this toolkit
+/// blends linear light, which would leave dark cards too clear and light text too solid. Exact for
+/// black and white, close in between.
+pub fn game_alpha(c: Rgba) -> f32 {
+    let a = c.a.to_f32() / 255.0
+    let light = (c.r.to_f32() * 0.3 + c.g.to_f32() * 0.6 + c.b.to_f32() * 0.1) / 255.0
+    let dark = 1.0 - std.f32.pow(1.0 - a, 2.2)
+    dark + (std.f32.pow(a, 2.2) - dark) * light
+}
+
+/// A HUD colour for the preview.
+priv fn game_ink(c: Rgba) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, game_alpha(c)) }
+
+/// The face slot a HUD family is registered under.
+pub fn face_of(family: u64) -> u8 { ui.FACE_USER + family.to_u8() }
+
+/// Puts one fixed-size child at a point of the enclosing stack.
+priv fn at(mut v: ui.View<Msg>, name: str, ix: u64, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    let spot = ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }
+    v.stack_at(name, ix, ui.Box { w: .Fill, h: .Fill, pad: spot }) { mut v => body(mut v) }
+}
+
+/// Mixes two colours in sRGB, as Quetoo's vertex colours do.
+priv fn blend(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    Rgba { r: mix_byte(a.r, b.r, t), g: mix_byte(a.g, b.g, t), b: mix_byte(a.b, b.b, t), a: mix_byte(a.a, b.a, t) }
+}
+
+priv fn mix_byte(a: u8, b: u8, t: f32) -> u8 { std.f32.round(a.to_f32() + (b.to_f32() - a.to_f32()) * t).to_u8() }
+
+/// Where a point falls along a gradient that turns clockwise from straight down.
+pub fn gradient_at(x: f32, y: f32, w: f32, h: f32, angle: i64) -> f32 {
+    let a = angle.to_f32() * 0.017453293
+    let dx = std.f32.sin(a)
+    let dy = std.f32.cos(a)
+    let extent = std.f32.abs(w * dx) + std.f32.abs(h * dy)
+    if extent < 0.001 { return 0.5 }
+    ui.clamp01(0.5 + ((x - w * 0.5) * dx + (y - h * 0.5) * dy) / extent)
+}
+
+/// A widget's surface: gradient and angled shapes as triangles, everything else as a box.
+priv fn surface(mut v: ui.View<Msg>, ix: u64, n: Live, k: f32) {
+    let look = n.look
+    let filled = look.bg.a > 0 || look.to.a > 0
+    let edged = look.border_w > 0 && look.border.a > 0
+    if !filled && !edged { return }
+    let bw = if edged { look.border_w.to_f32() * k } else { 0.0 }
+    // Borders grow outward from the frame.
+    let w = n.w.to_f32() * k + bw * 2.0
+    let h = n.h.to_f32() * k + bw * 2.0
+    at(mut v, "box", ix, n.x.to_f32() * k - bw, n.y.to_f32() * k - bw) { mut v =>
+        if !look.is_cut() && look.to.a == 0 {
+            let st = v.style(ui.Style {
+                bg: .Some(game_ink(look.bg)), border_w: bw, border: .Some(game_ink(look.border)),
+                radius: if look.radius > 0 { look.radius.to_f32() * k + bw } else { 0.0 },
+            })
+            v.rect("fill", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st })
+            return
+        }
+        v.canvas_static("fill", ui.Size { w, h }) { mut c =>
+            let iw = w - bw * 2.0
+            let ih = h - bw * 2.0
+            let cut = look.cut
+            let xs: [f32; 4] = [cut.a.to_f32() * k, iw - cut.b.to_f32() * k, iw - cut.c.to_f32() * k, cut.d.to_f32() * k]
+            let ys: [f32; 4] = [0.0, 0.0, ih, ih]
+            let p: Vec<ui.canvas.Pt> = []
+            let q: Vec<ui.Color> = []
+            for i in 0..4u64 {
+                p.push(ui.canvas.Pt.new(xs[i] + bw, ys[i] + bw))
+                let t = gradient_at(xs[i], ys[i], iw, ih, look.angle)
+                q.push(game_ink(if look.to.a > 0 { blend(look.bg, look.to, t) } else { look.bg }))
+            }
+            c.tri(p[0], p[1], p[2], q[0], q[1], q[2], 0)
+            c.tri(p[0], p[2], p[3], q[0], q[2], q[3], 0)
+            if bw > 0.0 {
+                let pen = ui.canvas.StrokeStyle { width: bw, ink: game_ink(look.border) }
+                for i in 0..4u64 { c.line(p[i], p[(i + 1) % 4], pen) }
             }
         }
     }
 }
 
-priv fn paint_crosshair(mut c: ui.canvas.Ctx, size: ui.Size, ink: ui.Color) {
-    let pen = ui.canvas.StrokeStyle { width: 2.0, ink }
-    let mid = ui.canvas.Pt.new(size.w * 0.5, size.h * 0.5)
-    let gap: f32 = 6.0
-    let end: f32 = 20.0
-    c.line(mid.translate(-end, 0.0), mid.translate(-gap, 0.0), pen)
-    c.line(mid.translate(gap, 0.0), mid.translate(end, 0.0), pen)
-    c.line(mid.translate(0.0, -end), mid.translate(0.0, -gap), pen)
-    c.line(mid.translate(0.0, gap), mid.translate(0.0, end), pen)
+priv fn content(mut v: ui.View<Msg>, ix: u64, n: Live, k: f32, icons: Vec<ui.ImageId>) {
+    let x = n.x.to_f32() * k
+    let y = n.y.to_f32() * k
+    if is_a(n.class, "Text") {
+        if n.text.is_empty() { return }
+        let pt = n.look.size.to_f32() * k
+        if pt < 1.0 { return }
+        let st = v.style(ui.Style { font: ui.Font.sized(pt, face_of(n.look.family)), color: .Some(game_ink(n.look.color)) })
+        at(mut v, "text", ix, x, y) { mut v =>
+            // A little slack keeps rounding from wrapping the line.
+            v.text_box("t", shape_text(n.text, n.look.letters), .Fixed { pt: n.w.to_f32() * k + 24.0 }, .Fixed { pt: n.h.to_f32() * k }, st)
+            v.decorative()
+        }
+    } else if icon_index(n.icon) is .Some(i) && i < icons.len() {
+        let st = v.style(ui.Style { opacity: n.alpha })
+        at(mut v, "icon", ix, x, y) { mut v =>
+            v.image_styled("i", ui.Size { w: n.w.to_f32() * k, h: n.h.to_f32() * k }, icons[i], st)
+            v.decorative()
+        }
+    }
 }
 
-/// Placeholder slots along the bottom edge, where the HUD widgets will go.
-priv fn paint_hud(mut c: ui.canvas.Ctx, size: ui.Size, ink: ui.Color) {
-    let pen = ui.canvas.StrokeStyle { width: 1.0, ink }
-    let w = size.w * 0.16
-    let h = size.h * 0.1
-    let y = size.h * 0.86
-    for i in 0..3u64 {
-        let x = size.w * (0.04 + 0.38 * i.to_f32())
-        let a = ui.canvas.Pt.new(x, y)
-        let b = a.translate(w, 0.0)
-        let d = a.translate(w, h)
-        let e = a.translate(0.0, h)
-        c.line(a, b, pen)
-        c.line(b, d, pen)
-        c.line(d, e, pen)
-        c.line(e, a, pen)
+priv fn backdrop(mut v: ui.View<Msg>, key: str, s: State, size: ui.Size) {
+    let ix: u64 = 0
+    for i in 0..4u64 { if BACKDROPS[i] == s.backdrop { ix = i } }
+    if ix < s.pictures.backdrops.len() {
+        v.image(key, size, s.pictures.backdrops[ix])
+    } else {
+        let st = v.style(ui.Style { bg: .Some(ui.Color.srgb(40u8, 44u8, 50u8, 1.0)) })
+        v.rect(key, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: st })
+    }
+    v.decorative()
+}
+
+/// Entries from the outside in, so a widget is clickable above the group that holds it.
+priv const TARGETS: [Element; 16] = [
+    .Vitals, .Scores, .ItemTimers, .Powerups, .WeaponBar, .Pickup, .TargetName, .Fps, .Ping, .Timer,
+    .Health, .Armor, .Ammo, .Frags, .Deaths, .TeamScores,
+]
+
+fn hud_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let (sw, _) = SCREENS[s.screen]
+    let k = size.w / sw.to_f32()
+    let frame = v.style(ui.Style { clip_children: true })
+    v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: frame }) { mut v =>
+        backdrop(mut v, "backdrop", s, size)
+        let side = CROSSHAIR_PT * k
+        if !s.pictures.real.is_none() {
+            at(mut v, "cross", 0, (size.w - side) * 0.5, (size.h - side) * 0.5) { mut v =>
+                v.image("c", ui.Size { w: side, h: side }, s.pictures.real)
+                v.decorative()
+            }
+        }
+        for i in 0..s.stage.nodes.len() {
+            if !s.stage.visible(i) { continue }
+            surface(mut v, i, s.stage.nodes[i], k)
+            content(mut v, i, s.stage.nodes[i], k, s.pictures.icons)
+        }
+        targets(mut v, s, k)
+    }
+}
+
+/// Click areas over the widgets, and a frame around the one being edited.
+priv fn targets(mut v: ui.View<Msg>, s: State, k: f32) {
+    let hover = ui.Color.srgb(255u8, 255u8, 255u8, 0.5)
+    let shown = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(hover), radius: 3.0 })
+    for i in 0..TARGETS.len() {
+        for m in s.work.doc.members(TARGETS[i]) {
+            for j in 0..s.stage.nodes.len() {
+                let n = s.stage.nodes[j]
+                if n.source != m || n.w <= 0 || n.h <= 0 || !s.stage.visible(j) { continue }
+                at(mut v, "hit", j, n.x.to_f32() * k - 2.0, n.y.to_f32() * k - 2.0) { mut v =>
+                    v.button_box("b", "", .Fixed { pt: n.w.to_f32() * k + 4.0 }, .Fixed { pt: n.h.to_f32() * k + 4.0 }, shown, .Pick(TARGETS[i]))
+                    v.describe_label(TARGETS[i].title())
+                }
+                // The first copy of a widget is the widget itself; its template parts carry no source.
+                break
+            }
+        }
+    }
+    let .Some(p) = s.current() else { return }
+    if s.element == .AllText { return }
+    let .Some(j) = s.stage.first(p.selector) else { return }
+    if !s.stage.visible(j) { return }
+    let n = s.stage.nodes[j]
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.5, border: .Some(ui.Theme.dark().accent), radius: 3.0 })
+    at(mut v, "picked", 0, n.x.to_f32() * k - 3.0, n.y.to_f32() * k - 3.0) { mut v =>
+        v.rect("r", ui.Box { w: .Fixed { pt: n.w.to_f32() * k + 6.0 }, h: .Fixed { pt: n.h.to_f32() * k + 6.0 }, style: st })
+        v.decorative()
+    }
+}
+
+/// Quetoo draws a 256 grid at 32 HUD pixels when cg_drawCrosshairScale is 1.
+pub const CROSSHAIR_PT: f32 = 32.0
+
+priv const INSET_W: f32 = 208.0
+
+fn crosshair_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let frame = v.style(ui.Style { clip_children: true })
+    v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: frame }) { mut v =>
+        backdrop(mut v, "backdrop", s, size)
+        let side = CROSSHAIR_PT * ZOOMS[s.zoom]
+        at(mut v, "cross", 0, (size.w - side) * 0.5, (size.h - side) * 0.5) { mut v =>
+            if !s.pictures.big.is_none() { v.image("c", ui.Size { w: side, h: side }, s.pictures.big) }
+        }
+        if s.zoom == 0 { return }
+        // The same scene again with the crosshair as small as it is in the game.
+        let iw = std.num.min<f32>(INSET_W, size.w * 0.3)
+        let small = ui.Size { w: iw, h: std.f32.floor(iw / ASPECT) }
+        let edge = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.6)), bg: .Some(ui.Color.clear()) })
+        at(mut v, "inset", 0, size.w - small.w - 16.0, size.h - small.h - 16.0) { mut v =>
+            v.stack("box", ui.Box { w: .Fixed { pt: small.w }, h: .Fixed { pt: small.h } }) { mut v =>
+                backdrop(mut v, "scene", s, small)
+                at(mut v, "real", 0, (small.w - CROSSHAIR_PT) * 0.5, (small.h - CROSSHAIR_PT) * 0.5) { mut v =>
+                    if !s.pictures.inset.is_none() { v.image("c", ui.Size { w: CROSSHAIR_PT, h: CROSSHAIR_PT }, s.pictures.inset) }
+                }
+                v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
+                let label = v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)),
+                })
+                let tag = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.7)), pad: ui.Insets.xy(6.0, 3.0) })
+                v.col("tag", ui.Box { w: .Hug, h: .Hug, style: tag }) { mut v => v.text("label", "Actual size", label) }
+            }
+        }
     }
 }

@@ -1,0 +1,300 @@
+/// The starting HUDs. Each keeps Quetoo's stock identifiers, so the usual console advice still applies.
+namespace hud_studio
+
+@derive(Copy, Eq, Show)
+pub enum Preset { Default, Chrome, Competitive }
+
+pub fn Preset.title(p: Preset) -> str {
+    match p {
+        .Default => "Quetoo Default"
+        .Chrome => "Quetoo Chrome"
+        .Competitive => "Competitive Compact"
+    }
+}
+
+pub fn Preset.slug(p: Preset) -> str {
+    match p {
+        .Default => "my-hud"
+        .Chrome => "my-chrome"
+        .Competitive => "compact"
+    }
+}
+
+/// Everything around the widgets the studio edits: centre messages, spectating and team play.
+priv const JSON_HEAD: str = """
+{"class": "View", "identifier": "hud", "subviews": [
+  {"class": "BlendView", "identifier": "blend"},
+  {"identifier": "layout", "subviews": [
+    {"class": "CrosshairView", "identifier": "crosshair"},
+    {"identifier": "centerPrintAnchor", "subviews": [{"class": "CenterPrintView", "identifier": "centerPrint"}]},
+    {"identifier": "targetNameAnchor", "subviews": [{"class": "TargetNameView", "identifier": "targetName"}]},
+    {"identifier": "voteAnchor", "subviews": [{"class": "VoteView", "identifier": "vote"}]},
+    {"identifier": "spectatorAnchor", "subviews": [{"class": "SpectatorView", "identifier": "spectator"}]},
+    {"identifier": "chaseAnchor", "subviews": [{"class": "ChaseView", "identifier": "chase"}]},
+    {"class": "TeamBannerView", "identifier": "teamBanner"},
+    {"class": "StackView", "identifier": "powerups", "subviews": [
+      {"class": "PowerupView", "identifier": "quad", "powerup": "quad"},
+      {"class": "PowerupView", "identifier": "invulnerability", "powerup": "invulnerability"},
+      {"class": "PowerupView", "identifier": "invisibility", "powerup": "invisibility"}]},
+    {"identifier": "pickup", "subviews": [{"class": "PickupView"}]},
+    {"identifier": "respawnTimer", "subviews": [{"class": "RespawnTimerView"}]},
+    {"class": "StackView", "identifier": "stats", "classNames": ["counters"], "subviews": [
+      {"class": "CounterView", "identifier": "frags", "caption": "Frags", "stat": "frags"},
+      {"class": "CounterView", "identifier": "deaths", "caption": "Deaths", "stat": "deaths"}]},
+    {"class": "StackView", "identifier": "clockRow", "subviews": [
+      {"class": "StackView", "identifier": "teamsLeft", "classNames": ["teams"], "subviews": [
+        {"class": "TeamScoreView", "team": 3}, {"class": "TeamScoreView", "team": 1}]},
+      {"class": "StackView", "identifier": "clock", "subviews": [
+        {"class": "TimeView", "identifier": "time", "caption": "Time"},
+        {"class": "StackView", "identifier": "itemTimers", "subviews": [
+          {"class": "ItemTimerView", "item": "mega"},
+          {"class": "ItemTimerView", "item": "quad"},
+          {"class": "ItemTimerView", "item": "invulnerability"},
+          {"class": "ItemTimerView", "item": "invisibility"}]}]},
+      {"class": "StackView", "identifier": "teamsRight", "classNames": ["teams"], "subviews": [
+        {"class": "TeamScoreView", "team": 2}, {"class": "TeamScoreView", "team": 4}]}]},
+    {"class": "WeaponBarView", "identifier": "weaponBar"},
+    {"class": "FpsView", "identifier": "fps", "caption": "FPS"},
+    {"class": "PingView", "identifier": "ping", "caption": "Ping"},
+"""
+
+priv const JSON_VITALS_ROW: str = """
+    {"class": "StackView", "identifier": "vitals", "subviews": [
+      {"classNames": ["vital"], "subviews": [{"class": "StatView", "identifier": "ammo", "stat": "ammo"}]},
+      {"classNames": ["vital"], "subviews": [{"class": "StatView", "identifier": "health", "stat": "health"}]},
+      {"classNames": ["vital"], "subviews": [{"class": "StatView", "identifier": "armor", "stat": "armor"}]}]}
+  ]}
+]}
+"""
+
+priv const JSON_VITALS_CORNERS: str = """
+    {"class": "StackView", "identifier": "vitals", "subviews": [
+      {"class": "StatView", "identifier": "health", "caption": "Health", "stat": "health"},
+      {"class": "StatView", "identifier": "armor", "caption": "Armor", "stat": "armor"}]},
+    {"class": "StackView", "identifier": "ammo", "subviews": [
+      {"class": "StatView", "identifier": "ammoStat", "stat": "ammo"}]}
+  ]}
+]}
+"""
+
+priv const JSON_VITALS_COMPACT: str = """
+    {"class": "StackView", "identifier": "vitals", "subviews": [
+      {"class": "StatView", "identifier": "health", "stat": "health"},
+      {"class": "StatView", "identifier": "armor", "stat": "armor"},
+      {"class": "StatView", "identifier": "ammo", "stat": "ammo"}]}
+  ]}
+]}
+"""
+
+/// Shared structure. Widgets that anchor to the screen are written with their full path.
+priv const CSS_BASE: str = """
+#hud { autoresizing-mask: fill; }
+#hud #layout { autoresizing-mask: fill; padding: 32; }
+#hud Text { font-family: Barlow Condensed; font-style: regular; font-size: 16; color: #f2f5f6ff; text-transform: none; }
+#hud .caption { text-transform: uppercase; color: #dedede94; }
+#hud .number { font-family: M PLUS U; font-style: regular; }
+#hud .live { font-family: Share Tech Mono; font-style: regular; }
+#hud #blend { autoresizing-mask: fill; }
+#hud #crosshair { alignment: middle-center; }
+#hud #teamBanner { alignment: bottom; autoresizing-mask: width; height: 64; }
+#hud StatView { alignment: middle; autoresizing-mask: contain; axis: horizontal; }
+#hud StatView > .labels { alignment: middle; autoresizing-mask: contain; }
+#hud StatView > ImageView { alignment: middle; }
+#hud PowerupView { autoresizing-mask: contain; axis: horizontal; }
+#hud PowerupView > Text, #hud PowerupView > ImageView { alignment: middle; }
+#hud PickupView { autoresizing-mask: contain; axis: horizontal; }
+#hud PickupView > Text { alignment: middle; }
+#hud RespawnTimerView { autoresizing-mask: contain; axis: horizontal; }
+#hud RespawnTimerView > Text { alignment: middle; text-transform: uppercase; font-size: 28; color: #ffd75cff; }
+#hud CounterView { alignment: right; autoresizing-mask: contain; axis: vertical; }
+#hud CounterView > .caption, #hud CounterView > .value { alignment: right; }
+#hud TimeView > .value { color: #8fc7dcff; }
+#hud #stats { visibility: visible; }
+#hud.spectating #layout .counters { visibility: hidden; }
+#hud.paused #layout #centerPrint { font-size: 40; }
+#hud #clockRow { alignment: top-center; autoresizing-mask: contain; axis: horizontal; spacing: 32; }
+#hud #clockRow > .teams { alignment: top; autoresizing-mask: contain; axis: horizontal; spacing: 16; }
+#hud #clock { alignment: top-center; autoresizing-mask: contain; spacing: 8; }
+#hud #clock CounterView, #hud #clock CounterView > .caption, #hud #clock CounterView > .value { alignment: center; }
+#hud TeamScoreView { alignment: top; autoresizing-mask: contain; min-width: 72; spacing: 2; }
+#hud TeamScoreView > .caption { alignment: center; font-size: 14; }
+#hud TeamScoreView > .value { alignment: center; font-size: 32; }
+#hud #layout #clockRow #clock #time .value { font-size: 32; }
+#hud #itemTimers { alignment: center; autoresizing-mask: contain; axis: horizontal; spacing: 8; }
+#hud #weaponBar { autoresizing-mask: contain; axis: vertical; }
+#hud .slot { autoresizing-mask: contain; }
+#hud DiagnosticsView { alignment: bottom-left; padding-bottom: 120; }
+#hud #layout #centerPrintAnchor { alignment: middle-center; autoresizing-mask: contain; padding: 0 0 360 0; }
+#hud #layout #voteAnchor { alignment: middle-center; autoresizing-mask: contain; padding: 0 0 220 0; }
+#hud #layout #targetNameAnchor { alignment: middle-center; autoresizing-mask: contain; padding: 160 0 0 0; }
+#hud #layout #targetNameAnchor #targetName { font-size: 18; color: #00ff00ff; }
+#hud #spectator, #hud #chase { color: #00ff00ff; }
+#hud #chaseAnchor { alignment: bottom-center; autoresizing-mask: contain; padding: 0 0 176 0; }
+#hud #layout #ping .value.lagging { color: #ff5c5cff; }
+
+NotifyView { alignment: none; left: 32; top: 32; font-family: Share Tech Mono; font-style: regular; font-size: 16; }
+ChatView { alignment: bottom-left; padding: 0 0 272 32; spacing: 4; }
+ChatView ConsoleText { font-family: Share Tech Mono; font-style: regular; font-size: 16; }
+ChatView TextView { background-color: #08151aaa; border-color: #8fc7dcff; border-width: 1; min-width: 480; }
+ChatView TextView.team { border-color: #ffd75cff; }
+ChatView TextView > Text { font-family: Share Tech Mono; font-style: regular; font-size: 16; }
+VoiceView { alignment: bottom-left; axis: horizontal; padding: 0 0 240 32; spacing: 6; }
+VoiceView ImageView { width: 20; height: 20; }
+VoiceView Text { font-family: Share Tech Mono; font-style: regular; font-size: 16; }
+"""
+
+priv const CSS_DEFAULT: str = """
+#hud #layout #vitals { alignment: bottom; autoresizing-mask: contain | width; axis: horizontal; distribution: fill-equally; }
+#hud #layout #vitals > .vital { alignment: bottom; autoresizing-mask: contain; }
+#hud #vitals StatView {
+  alignment: bottom-center; background-color: #08151ab8; border-color: #9fb8c440; border-width: 1; border-radius: 14;
+  padding: 10 24 10 24; spacing: 16;
+}
+#hud #layout #vitals #health { padding: 12 28 12 28; border-radius: 16; }
+#hud #vitals .number { font-size: 44; }
+#hud #layout #vitals #health .number { font-size: 54; }
+#hud #layout #powerups { alignment: middle-left; autoresizing-mask: contain; axis: vertical; spacing: 12; }
+#hud #layout #powerups PowerupView {
+  background-color: #08151ab8; border-color: #9fb8c440; border-width: 1; border-radius: 12; padding: 8 20 8 12; spacing: 14;
+}
+#hud #layout #powerups PowerupView .number { font-size: 32; }
+#hud #layout #pickup { alignment: top-right; autoresizing-mask: contain; }
+#hud #layout #pickup PickupView {
+  background-color: #08151aa8; border-color: #9fb8c433; border-width: 1; border-radius: 10; padding: 6 20 6 12; spacing: 12;
+}
+#hud #layout #pickup PickupView ImageView { width: 48; height: 48; }
+#hud #layout #pickup PickupView > Text { text-transform: uppercase; font-size: 20; color: #dedededb; }
+#hud #respawnTimer { alignment: top-center; autoresizing-mask: contain; padding: 120 0 0 0; }
+#hud RespawnTimerView { background-color: #08151aa8; border-color: #9fb8c433; border-width: 1; border-radius: 10; padding: 6 20 6 20; }
+#hud #layout #stats { alignment: top-right; autoresizing-mask: contain; axis: vertical; padding: 96 0 0 0; spacing: 16; }
+#hud #stats .number { font-size: 32; }
+#hud #layout #clockRow #clock #itemTimers ItemTimerView {
+  background-color: #08151ab8; border-color: #9fb8c440; border-width: 1; border-radius: 12; padding: 4 14 4 8; spacing: 8;
+}
+#hud #layout #clockRow #clock #itemTimers ItemTimerView ImageView { width: 32; height: 32; }
+#hud #layout #clockRow #clock #itemTimers ItemTimerView .number { font-size: 22; }
+#hud #layout #fps { alignment: bottom-right; padding: 0 0 120 0; }
+#hud #layout #ping { alignment: bottom-right; padding: 0 0 64 0; }
+#hud #spectatorAnchor { alignment: top-right; autoresizing-mask: contain; padding: 32 0 0 0; }
+#hud #layout #weaponBar { alignment: bottom-center; padding: 0 0 144 0; spacing: 12; }
+#hud #layout #weaponBar > Text { alignment: center; text-transform: uppercase; font-size: 22; color: #dededecc; }
+#hud #layout #weaponBar > StackView { alignment: center; axis: horizontal; spacing: 10; }
+#hud #layout #weaponBar .slot {
+  background-color: #08151a9e; border-color: #9fb8c42e; border-width: 1; border-radius: 10; padding: 8;
+}
+#hud #layout #weaponBar .slot.selected { background-color: #1e4e62b8; border-color: #8fc7dcf2; }
+#hud #layout #weaponBar .slot ImageView { width: 48; height: 48; }
+"""
+
+priv const CSS_CHROME: str = """
+#hud Text { font-size: 15; }
+#hud .caption { color: #8fc7dcbf; }
+#hud .number { font-family: Rajdhani; }
+#hud #layout { padding: 0; }
+#hud #layout #vitals {
+  alignment: bottom-left; autoresizing-mask: contain; axis: horizontal; background-color: #08151ae6;
+  background-gradient-color: #08151a9e; background-gradient-angle: 90; corner-cut: 0 30 0 0; padding: 14 62 16 30; spacing: 28;
+}
+#hud #layout #vitals StatView { alignment: bottom; reversed: true; spacing: 10; }
+#hud #layout #vitals .labels { alignment: bottom; }
+#hud #layout #vitals #health .number { font-size: 60; }
+#hud #layout #vitals #health ImageView { width: 34; height: 34; }
+#hud #layout #vitals #armor .number { font-size: 42; }
+#hud #layout #vitals #armor ImageView { width: 26; height: 26; }
+#hud #layout #ammo {
+  alignment: bottom-right; autoresizing-mask: contain; background-color: #08151ae6;
+  background-gradient-color: #08151a9e; background-gradient-angle: 270; corner-cut: 30 0 0 0; padding: 14 30 16 62;
+}
+#hud #layout #ammo StatView { alignment: bottom; reversed: true; spacing: 10; }
+#hud #layout #ammo #ammoStat .number { font-size: 56; }
+#hud #layout #ammo #ammoStat ImageView { width: 32; height: 32; }
+#hud #layout #powerups { alignment: top-left; autoresizing-mask: contain; axis: vertical; padding: 128 0 0 0; spacing: 12; }
+#hud #layout #powerups PowerupView {
+  background-color: #1e4e62e6; background-gradient-color: #08151acc; background-gradient-angle: 90;
+  corner-cut: 0 0 28 0; padding: 16 52 16 52; spacing: 28;
+}
+#hud #layout #powerups PowerupView .number { font-size: 52; }
+#hud #layout #powerups PowerupView ImageView { width: 52; height: 52; }
+#hud #layout #stats {
+  alignment: top-right; autoresizing-mask: contain; axis: horizontal; background-color: #1e4e62e6;
+  background-gradient-color: #08151acc; background-gradient-angle: 270; corner-cut: 18 0 0 0; padding: 10 30 12 48; spacing: 12;
+}
+#hud #stats CounterView { alignment: middle; min-width: 88; }
+#hud #stats CounterView > .caption, #hud #stats CounterView > .value { alignment: center; }
+#hud #stats .number { font-family: M PLUS U; font-size: 30; }
+#hud #layout #clockRow { padding: 12 0 0 0; }
+#hud #layout #clockRow #clock #time { min-width: 128; }
+#hud #layout #clockRow #clock #itemTimers ItemTimerView { padding: 0 6 0 6; spacing: 6; }
+#hud #layout #clockRow #clock #itemTimers ItemTimerView ImageView { width: 32; height: 32; }
+#hud #layout #clockRow #clock #itemTimers ItemTimerView .number { font-size: 22; }
+#hud #layout #weaponBar { alignment: middle-right; padding: 0 24 0 0; spacing: 8; }
+#hud #layout #weaponBar > Text { alignment: right; text-transform: uppercase; font-size: 16; color: #dededecc; }
+#hud #layout #weaponBar > StackView { alignment: right; axis: vertical; spacing: 6; }
+#hud #layout #weaponBar .slot { background-color: #08151ab8; corner-cut: 0 0 0 8; padding: 7 12 7 20; }
+#hud #layout #weaponBar .slot.selected { background-color: #1e4e62e6; border-color: #8fc7dcff; border-width: 1; }
+#hud #layout #weaponBar .slot ImageView { width: 30; height: 30; }
+#hud #layout #pickup { alignment: top-center; autoresizing-mask: contain; padding: 136 0 0 0; }
+#hud #layout #pickup PickupView {
+  background-color: #08151ae6; background-gradient-color: #08151a9e; background-gradient-angle: 90;
+  corner-cut: 14 0 14 0; padding: 6 24 6 24; spacing: 12;
+}
+#hud #layout #pickup PickupView ImageView { width: 32; height: 32; }
+#hud #layout #pickup PickupView > Text { text-transform: uppercase; font-size: 18; color: #dedededb; }
+#hud #respawnTimer { alignment: top-center; autoresizing-mask: contain; padding: 128 0 0 0; }
+#hud RespawnTimerView { background-color: #08151ae6; corner-cut: 14 0 14 0; padding: 6 24 6 24; }
+#hud #layout #fps { alignment: bottom-right; padding: 0 30 162 0; }
+#hud #layout #ping { alignment: bottom-right; padding: 0 30 118 0; }
+#hud #spectatorAnchor { alignment: top-center; autoresizing-mask: contain; padding: 128 0 0 0; }
+"""
+
+priv const CSS_COMPETITIVE: str = """
+#hud #layout { padding: 20; }
+#hud #layout #vitals {
+  alignment: bottom-center; autoresizing-mask: contain; axis: horizontal; background-color: #05080a99;
+  border-radius: 8; padding: 6 20 6 20; spacing: 36;
+}
+#hud #vitals StatView { spacing: 8; }
+#hud #vitals StatView ImageView { width: 28; height: 28; }
+#hud #vitals .number { font-size: 38; }
+#hud #layout #vitals #health .number { font-size: 48; }
+#hud #layout #powerups { alignment: middle-left; autoresizing-mask: contain; axis: vertical; spacing: 6; }
+#hud #layout #powerups PowerupView { background-color: #05080a99; border-radius: 6; padding: 4 12 4 8; spacing: 8; }
+#hud #layout #powerups PowerupView .number { font-size: 28; }
+#hud #layout #powerups PowerupView ImageView { width: 36; height: 36; }
+#hud #layout #pickup { alignment: bottom-left; autoresizing-mask: contain; }
+#hud #layout #pickup PickupView { spacing: 8; }
+#hud #layout #pickup PickupView ImageView { width: 28; height: 28; }
+#hud #layout #pickup PickupView > Text { font-size: 18; color: #dedededb; }
+#hud #respawnTimer { alignment: top-center; autoresizing-mask: contain; padding: 120 0 0 0; }
+#hud RespawnTimerView { background-color: #05080a99; border-radius: 6; padding: 6 16 6 16; }
+#hud #layout #stats { alignment: top-right; autoresizing-mask: contain; axis: horizontal; spacing: 20; }
+#hud #stats .number { font-size: 26; }
+#hud #layout #clockRow #clock #itemTimers ItemTimerView { background-color: #05080a99; border-radius: 6; padding: 2 10 2 6; spacing: 6; }
+#hud #layout #clockRow #clock #itemTimers ItemTimerView ImageView { width: 28; height: 28; }
+#hud #layout #clockRow #clock #itemTimers ItemTimerView .number { font-size: 22; }
+#hud #layout #fps { alignment: bottom-right; padding: 0 0 56 0; }
+#hud #layout #ping { alignment: bottom-right; padding: 0; }
+#hud #fps .number, #hud #ping .number { font-family: Share Tech Mono; font-size: 18; }
+#hud #spectatorAnchor { alignment: top-center; autoresizing-mask: contain; padding: 110 0 0 0; }
+#hud #layout #weaponBar { alignment: middle-right; spacing: 6; }
+#hud #layout #weaponBar > Text { alignment: right; font-size: 16; color: #dededecc; }
+#hud #layout #weaponBar > StackView { alignment: right; axis: vertical; spacing: 4; }
+#hud #layout #weaponBar .slot { background-color: #05080a80; border-radius: 6; padding: 5 10 5 10; }
+#hud #layout #weaponBar .slot.selected { background-color: #1e4e62e6; }
+#hud #layout #weaponBar .slot ImageView { width: 32; height: 32; }
+"""
+
+/// Reads a preset. The texts are constants, and a test parses all of them.
+pub fn Preset.doc(p: Preset) -> Doc {
+    let (vitals, css) = match p {
+        .Default => (JSON_VITALS_ROW, CSS_DEFAULT)
+        .Chrome => (JSON_VITALS_CORNERS, CSS_CHROME)
+        .Competitive => (JSON_VITALS_COMPACT, CSS_COMPETITIVE)
+    }
+    let json = "$JSON_HEAD$vitals"
+    let base = parse_css(CSS_BASE)
+    let own = parse_css(css)
+    // Merging puts these over the shared rules, so a preset only states its differences.
+    for r in own.sheet.rules { base.sheet.rules.push(r.clone()) }
+    Doc { tree: parse_tree(json) ?? Tree {}, sheet: base.sheet.merged() }
+}

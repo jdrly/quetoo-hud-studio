@@ -1,0 +1,320 @@
+/// The gate in front of every export. Each error here is something Quetoo aborts on, drops or misreads.
+namespace hud_studio
+
+@derive(Copy, Eq, Show)
+pub enum Level { Error, Warning }
+
+@derive(Eq, Show)
+pub struct Issue { pub level: Level, pub text: str }
+
+pub fn has_errors(list: Vec<Issue>) -> bool {
+    for i in list { if i.level == .Error { return true } }
+    false
+}
+
+priv fn err(mut list: Vec<Issue>, move text: str) { list.push(Issue { level: .Error, text: move text }) }
+
+priv fn warn(mut list: Vec<Issue>, move text: str) { list.push(Issue { level: .Warning, text: move text }) }
+
+priv const MAX_NAME: u64 = 32
+
+/// Why a pack name can't be used, or `.None` when it can.
+pub fn bad_name(name: str) -> Option<str> {
+    if name.is_empty() { return .Some("Enter a name.") }
+    if name.len() > MAX_NAME { return .Some("Use at most 32 characters.") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !plain && !(i > 0 && (c == '-' || c == '_')) {
+            return .Some("Use a-z, 0-9, - and _, starting with a letter or digit.")
+        }
+    }
+    // Every other pack falls back to `default`, and `chrome` and `aces` ship with Quetoo.
+    if name == "default" || name == "chrome" || name == "aces" { return .Some("Quetoo already has a HUD called $name.") }
+    .None
+}
+
+/// Turns typed text into the nearest usable name.
+pub fn slug_of(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        if out.len() == MAX_NAME { break }
+        let c = text.byte(i)
+        let low: u8 = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        if (low >= 'a' && low <= 'z') || (low >= '0' && low <= '9') {
+            out.push_byte(low)
+        } else if out.len() > 0 && (low == ' ' || low == '-' || low == '_') {
+            out.push_byte(if low == '_' { '_' } else { '-' })
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// What a property's value has to look like.
+priv enum Want { Int, Sides, Pair, Color, Bool, Family, Anchor, Mask, Style, Word(str), Nothing }
+
+priv fn wanted(name: str) -> Want {
+    match name {
+        "width" | "height" | "left" | "top" | "min-width" | "min-height" | "max-width" | "max-height"
+        | "padding-top" | "padding-right" | "padding-bottom" | "padding-left"
+        | "corner-cut-top-left" | "corner-cut-top-right" | "corner-cut-bottom-right" | "corner-cut-bottom-left"
+        | "background-gradient-angle" | "border-width" | "border-radius" | "spacing" | "font-size" => .Int
+        "padding" | "corner-cut" => .Sides
+        "min-size" | "max-size" => .Pair
+        "background-color" | "background-gradient-color" | "border-color" | "color" | "bevel-dark-color"
+        | "bevel-light-color" => .Color
+        "stretch" | "clips-subviews" | "reversed" => .Bool
+        "font-family" => .Family
+        "alignment" => .Anchor
+        "autoresizing-mask" => .Mask
+        "font-style" => .Style
+        "axis" => .Word("vertical horizontal")
+        "distribution" => .Word("default fill fill-equally")
+        "visibility" => .Word("unspecified visible hidden")
+        "pointer-events" => .Word("auto none")
+        "text-transform" => .Word("none uppercase lowercase capitalize")
+        "object-fit" => .Word("fill cover")
+        "bevel" => .Word("none inset outset")
+        "selection" => .Word("none single multiple")
+        _ => .Nothing
+    }
+}
+
+priv const ANCHORS: str = "none top middle bottom left center right top-left top-center top-right middle-left middle-center middle-right bottom-left bottom-center bottom-right internal"
+
+priv fn listed(words: str, word: str) -> bool { words.split(" ").contains(word) }
+
+priv fn all_listed(words: str, value: str) -> bool {
+    for part in value.split("|") { if !listed(words, part.trim()) { return false } }
+    true
+}
+
+/// Whole numbers small enough for any screen, or why not.
+priv fn number_fault(value: str, counts: [u64]) -> Option<str> {
+    let n: u64 = 0
+    for p in value.replace(",", " ").split(" ") {
+        if p.is_empty() { continue }
+        n += 1
+        if int_of(p) is .Some(v) {
+            if v > 100000 || v < -100000 { return .Some("is out of range") }
+            continue
+        }
+        let c = p.byte(0)
+        if (c >= '0' && c <= '9') || c == '-' || c == '.' {
+            let last = p.byte(p.len() - 1)
+            if last < '0' || last > '9' { return .Some("has a unit. Quetoo aborts on px, % and em: write a bare number") }
+        }
+        return .Some("needs whole numbers")
+    }
+    for c in counts { if c == n { return .None } }
+    if counts.len() == 1 { return .Some("needs one number") }
+    if counts[1] == 4 { return .Some("needs one number or four. Quetoo aborts on two or three") }
+    .Some("needs one number or two")
+}
+
+priv fn value_fault(name: str, value: str) -> Option<str> {
+    match wanted(name) {
+        .Int => number_fault(value, [1])
+        .Sides => number_fault(value, [1, 4])
+        .Pair => number_fault(value, [1, 2])
+        .Color => {
+            if value == "none" || parse_color(value) is .Some(_) { return .None }
+            if value.starts_with("#") { return .Some("needs 6 or 8 hex digits") }
+            .Some("is not a colour Quetoo knows")
+        }
+        .Bool => if value == "true" || value == "false" { .None } else { .Some("must be true or false") }
+        .Family => if family_index(value) is .Some(_) { .None } else { .Some("names a font Quetoo doesn't register, so the text falls back to 16 pt Coda") }
+        .Anchor => if all_listed(ANCHORS, value) { .None } else { .Some("is not an alignment") }
+        .Mask => if all_listed("none width height fill fit contain", value) { .None } else { .Some("is not a resizing mask") }
+        .Style => if all_listed("regular bold italic underline strikethrough", value) { .None } else { .Some("is not a font style") }
+        .Word(words) => if listed(words, value) { .None } else { .Some("must be one of: ${words.replace(" ", ", ")}") }
+        .Nothing => .Some("does not exist in Quetoo")
+    }
+}
+
+priv fn check_decl(mut out: Vec<Issue>, where: str, name: str, value: str) {
+    if value_fault(name, value) is .Some(why) {
+        if wanted(name) is .Nothing {
+            err(mut out, "$where: `$name` $why.")
+        } else {
+            err(mut out, "$where: `$name: $value` $why.")
+        }
+    }
+}
+
+priv fn own_value(r: Rule, name: str) -> str {
+    let v = ""
+    for d in r.decls { if d.name == name { v = d.value.clone() } }
+    v
+}
+
+/// The class a selector ends on, or "".
+priv fn subject(sel: Selector) -> str {
+    for s in sel.seqs[sel.seqs.len() - 1].parts { if s.kind == .Type { return s.name.clone() } }
+    ""
+}
+
+pub fn check_css(text: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let css = parse_css(text)
+    for f in css.faults { err(mut out, "hud.css: $f") }
+    for r in css.sheet.rules {
+        let where = "hud.css, `${std.text.join(r.selectors, ", ")}`"
+        for s in r.selectors {
+            let .Some(sel) = parse_selector(s) else {
+                err(mut out, "hud.css: `$s` is not a selector Quetoo can read.")
+                continue
+            }
+            if !is_scoped(s) { err(mut out, "hud.css: `$s` must start with #hud, or it restyles Quetoo's menus.") }
+            for c in sel.seqs {
+                for p in c.parts {
+                    if p.kind == .Type && home_of(p.name) == .Unknown {
+                        warn(mut out, "hud.css: `${p.name}` in `$s` is not a Quetoo class, so the rule never applies.")
+                    }
+                }
+            }
+            if is_a(subject(sel), "Text") && !own_value(r, "padding").is_empty() {
+                warn(mut out, "hud.css: `$s` pads text, which Quetoo ignores. Pad its container.")
+            }
+        }
+        for d in r.decls { check_decl(mut out, where, d.name, d.value) }
+        let cut = Look {}
+        for d in r.decls { cut.apply(d.name, d.value) }
+        if cut.is_cut() && cut.radius > 0 {
+            err(mut out, "$where: `border-radius` and `corner-cut` can't be combined. Quetoo ignores the radius.")
+        }
+        if (cut.left != 0 && cut.across != 0) || (cut.top != 0 && cut.down != 0) {
+            warn(mut out, "$where: `alignment` overrides `left` and `top`.")
+        }
+    }
+    out
+}
+
+priv fn check_inlet(mut out: Vec<Issue>, n: Node, key: str, words: str) {
+    let raw = n.inlet(key)
+    if !raw.is_empty() && !listed(words, n.word(key)) {
+        err(mut out, "hud.json: ${n.class} has an unknown `$key`: ${n.word(key)}.")
+    }
+}
+
+pub fn check_json(text: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let t = parse_tree(text) catch {
+        BadTree { reason } => {
+            err(mut out, "hud.json: $reason")
+            return out
+        }
+    }
+    if t.nodes[0].id != "hud" { err(mut out, "hud.json: the root widget must have the identifier `hud`.") }
+    let layout = t.by_id("layout") ?? 0
+    if layout == 0 { err(mut out, "hud.json: a widget with the identifier `layout` must sit inside the root.") }
+    let seen: Set<str> = Set.new()
+    for n in t.nodes {
+        match home_of(n.class) {
+            .Common => {}
+            .OtherGame => err(mut out, "hud.json: ${n.class} belongs to another game mode, and Quetoo aborts on it here.")
+            .NotForHud => err(mut out, "hud.json: ${n.class} is created by Quetoo itself and can't be placed in a HUD.")
+            .Unknown => err(mut out, "hud.json: ${n.class} is not a Quetoo widget, and Quetoo aborts on it.")
+        }
+        if !n.id.is_empty() && !seen.insert(n.id.clone()) {
+            warn(mut out, "hud.json: the identifier `${n.id}` is used twice.")
+        }
+        match n.class {
+            "StatView" => check_inlet(mut out, n, "stat", "health armor ammo")
+            "CounterView" => check_inlet(mut out, n, "stat", "frags deaths")
+            "PowerupView" => check_inlet(mut out, n, "powerup", "quad invulnerability invisibility")
+            "ItemTimerView" => check_inlet(mut out, n, "item", "mega quad invulnerability invisibility")
+            "TeamScoreView" => check_inlet(mut out, n, "team", "1 2 3 4")
+            _ => {}
+        }
+        let style = n.inlet("style")
+        if style.is_empty() { continue }
+        let v = std.json.Value.parse(style) catch { std.json.Bad { .. } => std.json.Value.Null }
+        if v is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let val = values.get(i)
+                check_decl(mut out, "hud.json, ${n.class} style", keys.get(i), val.as_str() ?? val.encode())
+            }
+        } else {
+            err(mut out, "hud.json: `style` on ${n.class} must be an object.")
+        }
+    }
+    out
+}
+
+/// One file of a pack, named relative to the pack's own folder.
+pub struct PackFile { pub name: str, pub text: str }
+
+/// Checks a whole pack. Anything but its own `hud.json` and `hud.css` is refused, which keeps the
+/// widget templates every HUD shares (`ui/hud/StatView.json` and friends) out of reach.
+pub fn check_pack(name: str, files: Vec<PackFile>) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    if bad_name(name) is .Some(why) { err(mut out, "Pack name: $why") }
+    let json = false
+    let css = false
+    for f in files {
+        match f.name {
+            "hud.json" => {
+                json = true
+                for i in check_json(f.text) { out.push(i.clone()) }
+            }
+            "hud.css" => {
+                css = true
+                for i in check_css(f.text) { out.push(i.clone()) }
+            }
+            _ => err(mut out, "`${f.name}` is not a file the studio may write.")
+        }
+    }
+    if !json { err(mut out, "The pack has no hud.json.") }
+    if !css { err(mut out, "The pack has no hud.css.") }
+    if json && css && !has_errors(out) {
+        let tree = Tree {}
+        let sheet = Sheet {}
+        for f in files {
+            if f.name == "hud.json" { tree = parse_tree(f.text) ?? Tree {} } else { sheet = parse_css(f.text).sheet.clone() }
+        }
+        for tie in find_ties(tree, sheet) { warn(mut out, "hud.css: $tie") }
+    }
+    out
+}
+
+/// The slot in a `ch<N>.svg` or `ch<N>.png` name. Quetoo's settings abort on any other `ch*` file.
+pub fn slot_of(file: str) -> Option<u64> {
+    if !file.starts_with("ch") || (!file.ends_with(".svg") && !file.ends_with(".png")) { return .None }
+    parse_slot(file[2..file.len() - 4])
+}
+
+/// Reads a slot number from 1 to 100, written without leading zeros or signs.
+pub fn parse_slot(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 3 || text.byte(0) == '0' { return .None }
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    if n >= 1 && n <= 100 { .Some(n) } else { .None }
+}
+
+pub fn check_crosshair(file: str, text: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    if !file.ends_with(".svg") || slot_of(file) is .None {
+        err(mut out, "`$file` must be ch1.svg to ch100.svg. Quetoo's settings abort on any other name.")
+    }
+    if !text.contains("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\">") {
+        err(mut out, "The crosshair must be a 256 by 256 SVG.")
+    }
+    let empty = true
+    try {
+        let px = svg.render(std.bytes.of_str(text), 64, 64)?
+        let i: u64 = 3
+        while i < px.pixels.len() {
+            if px.pixels[i] != 0 { empty = false }
+            i += 4
+        }
+        if empty { err(mut out, "The crosshair is empty.") }
+    } catch {
+        e => err(mut out, "The crosshair can't be drawn: ${svg.error_message(e)}.")
+    }
+    out
+}

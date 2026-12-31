@@ -1,0 +1,249 @@
+/// The app loop: opens the window and carries out what `on` asked for.
+namespace hud_studio
+
+pub const WINDOW: ui.app.Main = ui.app.MAIN
+
+/// Writes a refusal into the dialog the user sees.
+fn show_refusal(mut s: State, r: Refused) {
+    s.dialog = match r {
+        .Invalid { issues } => {
+            let lines: Vec<str> = []
+            for i in issues { if i.level == .Error { lines.push(i.text.clone()) } }
+            Dialog.Problems { lines: move lines }
+        }
+        .Disk { reason } => Dialog.Failed { reason: reason.clone() }
+    }
+}
+
+pub fn rescan(mut s: State, root: str) needs { std.sys.Fs } {
+    s.packs = list_packs(root)
+    s.slots = read_slots(root)
+    s.overrides = read_overrides(root)
+}
+
+/// Installs the HUD, or asks first when that would replace a pack the user didn't open.
+fn install_hud(mut s: State, root: str, overwrite: bool) needs { std.sys.Fs } {
+    if !overwrite && s.name != s.opened && s.packs.contains(s.name) {
+        s.dialog = .ReplacePack
+        return
+    }
+    try {
+        let path = install_pack(root, s.name, s.work.doc)?
+        s.opened = s.name.clone()
+        s.source = s.name.clone()
+        s.dialog = .Installed { title: "${s.name} is installed", path, command: hud_command(s.name) }
+    } catch { r => show_refusal(mut s, r) }
+}
+
+fn install_slot(mut s: State, root: str, overwrite: bool) needs { std.sys.Fs } {
+    let .Some(n) = parse_slot(s.slot) else { return }
+    let state = s.slots.state(n)
+    if !overwrite && n != s.own_slot && (state == .Svg || state == .Stock) {
+        s.dialog = .ReplaceCrosshair
+        return
+    }
+    try {
+        let path = install_crosshair(root, n, s.work.cross)?
+        s.own_slot = n
+        s.dialog = .Installed { title: "Crosshair $n is installed", path, command: crosshair_command(n) }
+    } catch { r => show_refusal(mut s, r) }
+}
+
+/// Carries out one effect that only needs the disk. Returns false for the ones the window handles.
+pub fn run_effect(mut s: State, root: str, e: Effect) -> bool needs { std.sys.Fs } {
+    s.copied = false
+    // Another program may have changed the folder since the last look.
+    rescan(mut s, root)
+    match e {
+        .Rescan => {}
+        .InstallHud { overwrite } => install_hud(mut s, root, overwrite)
+        .InstallCrosshair { overwrite } => install_slot(mut s, root, overwrite)
+        .OpenPack { name } => {
+            try {
+                let doc = load_pack(root, name)?
+                s.opened_pack(name, move doc)
+            } catch { r => show_refusal(mut s, r) }
+        }
+        .OpenSlot => {
+            let .Some(n) = parse_slot(s.slot) else { return true }
+            if load_crosshair(root, n) is .Some(c) {
+                s.open_design(n, c)
+            } else {
+                s.dialog = .Failed { reason: "Crosshair $n wasn't made with HUD Studio, so its shape can't be edited here." }
+            }
+        }
+        .RestoreFont { slot } => {
+            try { restore_font(root, slot)? } catch { r => show_refusal(mut s, r) }
+        }
+        _ => return false
+    }
+    rescan(mut s, root)
+    true
+}
+
+priv fn pixels(text: str, w: u64, h: u64) -> Vec<u8> {
+    let shot: Option<svg.Surface> = try svg.render(std.bytes.of_str(text), w, h)
+    match shot {
+        .Some(p) => p.pixels.clone()
+        .None => []
+    }
+}
+
+/// What the uploaded crosshairs were drawn from, so they are only redrawn when it changes.
+@derive(Copy, Eq)
+priv struct Drawn { cross: Crosshair, tint: Rgba, big: u64, real: u64, inset: u64 }
+
+priv fn crosshair_image(mut w: ui.Window, id: ui.ImageId, s: State, side: u64) -> ui.ImageId needs { ui.WindowHost } {
+    let px = pixels(s.work.cross.svg(), side, side)
+    if px.is_empty() { return id }
+    tint_pixels(mut px, s.tint)
+    w.replace_image(id, px, side, side)
+}
+
+priv fn whole_px(pt: f32) -> u64 { std.num.max<f32>(std.f32.round(pt), 4.0).to_u64() }
+
+priv fn upload_art(mut w: ui.Window, mut s: State) needs { ui.WindowHost } {
+    for b in BACKDROPS { s.pictures.backdrops.push(w.upload_image(pixels(b.svg(), 1280, 720), 1280, 720)) }
+    for i in ICONS { s.pictures.icons.push(w.upload_image(pixels(i.svg(), 128, 128), 128, 128)) }
+    for c in SHAPES { s.pictures.shapes.push(w.upload_image(pixels(c.start().svg(), 64, 64), 64, 64)) }
+}
+
+/// The folder the app's own files are in: the bundle's Resources, or the checkout.
+priv fn assets_dir() -> str needs { std.sys.Fs, std.sys.Process } {
+    let program = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return "assets" }
+    let bundled = std.path.normalize("$program/../../Resources")
+    if std.sys.Fs.exists(std.path.join(bundled, "fonts")) catch { std.sys.IoError { .. } => false } { bundled } else { "assets" }
+}
+
+priv const FONT_ASSETS: [str; 5] = [
+    "Coda-Regular.ttf", "ShareTechMono-Regular.ttf", "MPlusU-Bold.ttf", "BarlowCondensed-SemiBold.ttf", "Rajdhani-Bold.ttf",
+]
+
+/// The value after a flag, or "".
+priv fn flag(name: str) -> str needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return args[i + 1].clone() } }
+    ""
+}
+
+priv fn has_flag(name: str) -> bool needs { std.sys.Env } { std.os.args().contains(name) }
+
+/// Installs one pack per preset and one crosshair without a window, for `scripts/verify-quetoo.sh`.
+priv fn write_samples(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    try {
+        // A bundle without its fonts would preview every HUD wrongly, so this fails the check too.
+        for f in FONT_ASSETS { let _ = load_font(std.path.join(assets_dir(), "fonts/$f"))? }
+        for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
+            std.sys.Stdio.eprintln(install_pack(root, "qhs-${p.slug()}", p.doc())?)
+        }
+        std.sys.Stdio.eprintln(install_crosshair(root, 99, Shape.ArcsDot.start())?)
+        0
+    } catch {
+        Refused.Invalid { issues } => {
+            for i in issues { std.sys.Stdio.eprintln(i.text) }
+            1
+        }
+        Refused.Disk { reason } => {
+            std.sys.Stdio.eprintln(reason)
+            1
+        }
+    }
+}
+
+/// Effects that need the window or a system dialog.
+priv fn run_window_effect(mut w: ui.Window, mut s: State, root: str, e: Effect) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+    match e {
+        .Copy { text } => s.copied = w.clipboard_write(text)
+        .Reveal { path } => {
+            try { ui.desktop.reveal_file(path)? } catch { why => s.dialog = .Failed { reason: "Finder couldn't show $path: $why" } }
+        }
+        .ChooseFont { slot } => {
+            let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                title: .Some("Choose a font to replace ${FAMILIES[FONT_FILES[slot].1]}"), prompt: .Some("Replace"), allowed_extensions: ["ttf"],
+            }) catch {
+                why => {
+                    s.dialog = .Failed { reason: "The file dialog didn't open: $why" }
+                    return
+                }
+            }
+            let .Some(paths) = picked else { return }
+            if paths.is_empty() { return }
+            try { install_font(root, slot, paths[0])? } catch { r => show_refusal(mut s, r) }
+            rescan(mut s, root)
+        }
+        _ => {}
+    }
+}
+
+priv fn run_app(root: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let s = State.new()
+    let assets = assets_dir()
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    for i in 0..5u64 {
+        let path = std.path.join(assets, "fonts/${FONT_ASSETS[i]}")
+        r.font(ui.FACE_USER + i.to_u8(), path)
+        try { s.fonts[i] = load_font(path)? } catch { r => show_refusal(mut s, r) }
+    }
+    rescan(mut s, root)
+    s.slot = std.text.show(s.slots.free())
+    if has_flag("--crosshair") { s.mode = .Crosshair }
+    s.refresh()
+    let spec = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1440.0, h: 860.0 }, min: .Some(ui.Size { w: MIN_W, h: MIN_H }) },
+        capacity: 1024,
+    }
+    let drawn: Option<Drawn> = .None
+    let opened = false
+    while r.next(
+        mut s,
+        { _, mut sh => sh.window_with(WINDOW, "Quetoo HUD Studio", spec) },
+        { _, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
+    ) {
+        let changed = false
+        if !opened && r.is_open(WINDOW) {
+            opened = true
+            changed = true
+            let _ = r.with_window(WINDOW) { mut w => upload_art(mut w, mut s) }
+        }
+        let todo = std.mem.take(mut s.effects)
+        for e in todo {
+            changed = true
+            if !run_effect(mut s, root, e) {
+                let _ = r.with_window(WINDOW) { mut w => run_window_effect(mut w, mut s, root, e) }
+            }
+        }
+        if r.window(WINDOW) is .Some(info) {
+            let (sw, _) = SCREENS[s.screen]
+            let stage = stage_size(info.w, info.h)
+            let want = Drawn {
+                cross: s.work.cross, tint: s.tint, big: whole_px(CROSSHAIR_PT * ZOOMS[s.zoom] * info.scale),
+                real: whole_px(CROSSHAIR_PT * stage.w / sw.to_f32() * info.scale), inset: whole_px(CROSSHAIR_PT * info.scale),
+            }
+            if opened && drawn != .Some(want) {
+                drawn = .Some(want)
+                changed = true
+                let _ = r.with_window(WINDOW) { mut w =>
+                    s.pictures.big = crosshair_image(mut w, s.pictures.big, s, want.big)
+                    s.pictures.real = crosshair_image(mut w, s.pictures.real, s, want.real)
+                    s.pictures.inset = crosshair_image(mut w, s.pictures.inset, s, want.inset)
+                }
+            }
+        }
+        if changed {
+            r.invalidate_all()
+            r.wake_now()
+        }
+    }
+    if r.has_open_error(WINDOW) { 2 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let chosen = flag("--user-dir")
+        let root = if chosen.is_empty() { quetoo_dir(std.sys.Env.var("HOME") ?? "") } else { chosen }
+        if has_flag("--write-samples") { return write_samples(root) }
+        provide { ui.WindowHost, ui.desktop.Host.Live } { run_app(root) }
+    }
+}

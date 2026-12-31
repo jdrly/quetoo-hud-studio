@@ -1,0 +1,258 @@
+/// The real `draw`, `on` and disk effects, with no window.
+namespace hud_studio
+
+priv const W: f32 = 1440.0
+priv const H: f32 = 860.0
+
+/// A window driven headless.
+priv struct Rig { w: ui.Scene<Msg>, sh: ui.FakeShell }
+
+priv fn rig(s: State) -> Rig {
+    let r = Rig { w: ui.Scene.open<Msg>(1024, W, H), sh: ui.FakeShell {} }
+    let _ = r.w.step_with(s, mut r.sh, ui.OutlineText {}, draw)
+    r
+}
+
+priv fn click(mut r: Rig, mut s: State, id: ui.Id) {
+    input_to(mut r.w, mut s, .Activate { id })
+}
+
+/// Sends one input through the app's own `on`, then draws again.
+priv fn input_to(mut w: ui.Scene<Msg>, mut s: State, input: ui.Input) {
+    w.input_with(mut s, input, draw, { mut s, move msg, move cmds =>
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn bar() -> ui.Id { ui.key("root").child("window").child("bar") }
+
+priv fn body() -> ui.Id { ui.key("root").child("window").child("body") }
+
+priv fn send(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, move msg, mut cmds)
+}
+
+test "the preview is the largest 16:9 box that fits" {
+    let wide = preview_size(1600.0, 450.0)
+    assert wide.w == 800.0 && wide.h == 450.0
+    let none = preview_size(-50.0, 100.0)
+    assert none.w == 0.0 && none.h == 0.0
+    let stage = stage_size(MIN_W, MIN_H)
+    assert stage.w >= 500.0
+}
+
+test "every entry, part, scene and mode draws, and nothing overflows the window" {
+    let s = State.new()
+    for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
+        send(mut s, .Start(p))
+        for e in ELEMENTS {
+            send(mut s, .Pick(e))
+            for i in 0..s.parts().len() {
+                send(mut s, .PickPart(i))
+                let r = rig(s)
+                let .Some(preview) = r.w.rect_of(body().child("stage").child("area").child("preview")) else { assert false; return }
+                assert preview.x >= 208.0 && preview.x + preview.w <= W - PANEL_W
+            }
+        }
+    }
+    send(mut s, .Show(.Crosshair))
+    for shape in SHAPES {
+        send(mut s, .PickShape(shape))
+        let _ = rig(s)
+    }
+}
+
+test "translucent colours land where Quetoo's sRGB blending puts them" {
+    // Black at 72% over mid grey: 128 * 0.28 = 36 in sRGB.
+    let k = game_alpha(Rgba { a: 184 })
+    let linear = std.f32.pow(128.0 / 255.0, 2.2) * (1.0 - k)
+    assert std.f32.abs(std.f32.pow(linear, 1.0 / 2.2) * 255.0 - 35.6) < 1.5
+    for a in [0u8, 255] {
+        assert game_alpha(Rgba { a }) == a.to_f32() / 255.0
+        assert game_alpha(Rgba { r: 255, g: 255, b: 255, a }) == a.to_f32() / 255.0
+    }
+}
+
+test "the controls under the preview and in the toolbar fit the smallest window" {
+    let s = State.new()
+    send(mut s, .Name("chrome"))
+    for m in [Mode.Hud, Mode.Crosshair] {
+        send(mut s, .Show(m))
+        let w = ui.Scene.open<Msg>(1024, MIN_W, MIN_H)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let stage = body().child("stage")
+        let .Some(room) = w.rect_of(stage) else { assert false; return }
+        for name in ["back", "scene", "screen", "zoom"] {
+            if w.rect_of(stage.child("dock").child(name)) is .Some(r) { assert r.x >= room.x && r.x + r.w <= room.x + room.w }
+        }
+        let .Some(install) = w.rect_of(bar().child("install")) else { assert false; return }
+        assert install.x + install.w <= MIN_W
+    }
+}
+
+test "the toolbar switches mode and queues an install" {
+    let s = State.new()
+    let r = rig(s)
+    click(mut r, mut s, bar().child("install"))
+    assert s.effects == [Effect.InstallHud { overwrite: false }]
+    send(mut s, .Show(.Crosshair))
+    s.effects = []
+    let again = rig(s)
+    click(mut again, mut s, bar().child("install"))
+    assert s.effects == [Effect.InstallCrosshair { overwrite: false }]
+}
+
+test "clicking a widget in the preview selects it" {
+    let s = State.new()
+    send(mut s, .Pick(.Fps))
+    let r = rig(s)
+    let preview = body().child("stage").child("area").child("preview")
+    let .Some(rect) = r.w.rect_of(preview) else { assert false; return }
+    let .Some(ix) = s.stage.first("#health") else { assert false; return }
+    let n = s.stage.nodes[ix]
+    let k = rect.w / 1920.0
+    let x = rect.x + (n.x + n.w / 2).to_f32() * k
+    let y = rect.y + (n.y + n.h / 2).to_f32() * k
+    input_to(mut r.w, mut s, .Down { x, y })
+    input_to(mut r.w, mut s, .Up { x, y })
+    assert s.element == .Health
+}
+
+test "a slider drag is one undo step, and undo and redo restore the pack" {
+    let s = State.new()
+    let before = s.work.clone()
+    send(mut s, .Pick(.Health))
+    for n in 40..60u64 { send(mut s, .Set { name: "font-size", value: std.text.show(n) }) }
+    assert s.undo.len() == 1
+    let after = s.work.clone()
+    send(mut s, .Undo)
+    assert s.work == before && s.redo.len() == 1
+    send(mut s, .Redo)
+    assert s.work == after
+    send(mut s, .Toggle(.Fps))
+    assert s.undo.len() == 2 && !s.work.doc.shows(.Fps)
+    // Undo with nothing left is harmless.
+    for _ in 0..5u64 { send(mut s, .Undo) }
+    assert s.work == before
+}
+
+test "names and slots are cleaned while typing" {
+    let s = State.new()
+    send(mut s, .Name("My HUD; quit"))
+    assert s.name == "my-hud-quit"
+    send(mut s, .Slot("1a0/05"))
+    assert s.slot == "100"
+    send(mut s, .Show(.Crosshair))
+    for bad in ["0", "", "101", "999"] {
+        send(mut s, .Slot(bad.clone()))
+        assert !slot_note(s).1
+        send(mut s, .Install)
+        assert s.effects.is_empty()
+    }
+}
+
+test "a hex colour can be typed one character at a time" {
+    let s = State.new()
+    send(mut s, .Pick(.Health))
+    send(mut s, .PickPart(1))
+    let goal = "#204080cc"
+    for i in 0..=goal.len() {
+        send(mut s, .Hex { name: "background-color", text: goal[0..i].clone() })
+        // The field shows exactly what was typed, finished or not.
+        assert s.hex_text == goal[0..i]
+        let _ = rig(s)
+    }
+    let .Some(p) = s.current() else { assert false; return }
+    assert s.look(p).bg.hex() == goal && s.undo.len() == 1
+    send(mut s, .Hex { name: "tint", text: "00ff00" })
+    assert s.tint == Rgba { r: 0, g: 255, b: 0, a: 255 }
+    send(mut s, .Tint(WHITE))
+    assert s.hex_key.is_empty()
+}
+
+test "captions are written as JSON text" {
+    let s = State.new()
+    send(mut s, .Pick(.Timer))
+    send(mut s, .Caption("Time \"left\""))
+    let json = emit_tree(s.work.doc.tree)
+    assert json.contains("\\\"left\\\"") && check_json(json).is_empty()
+    send(mut s, .Pick(.Health))
+    send(mut s, .Caption("HP"))
+    let .Some(i) = s.stage.first("#health .caption") else { assert false; return }
+    assert s.stage.visible(i)
+    send(mut s, .Caption(""))
+    assert !emit_tree(s.work.doc.tree).contains("HP")
+}
+
+test "installing asks before replacing a pack or crosshair it didn't open" {
+    provide { std.sys.MemFs } {
+        let s = State.new()
+        let _ = install_pack(ROOT, "mine", Preset.Chrome.doc())?
+        send(mut s, .Name("mine"))
+        assert run_effect(mut s, ROOT, .InstallHud { overwrite: false })
+        assert s.dialog == .ReplacePack && load_pack(ROOT, "mine")? == Preset.Chrome.doc()
+        send(mut s, .Confirm)
+        assert s.effects == [Effect.InstallHud { overwrite: true }]
+        assert run_effect(mut s, ROOT, .InstallHud { overwrite: true })
+        assert load_pack(ROOT, "mine")? == s.work.doc
+        let .Installed { command, .. } = s.dialog else { assert false; return }
+        assert command == "set cg_hud default; set cg_hud mine"
+        // Its own pack is updated without asking.
+        send(mut s, .Close)
+        assert run_effect(mut s, ROOT, .InstallHud { overwrite: false }) && s.dialog is .Installed { .. }
+
+        send(mut s, .Slot("3"))
+        assert run_effect(mut s, ROOT, .InstallCrosshair { overwrite: false })
+        assert s.dialog == .ReplaceCrosshair
+        send(mut s, .Slot("42"))
+        assert run_effect(mut s, ROOT, .InstallCrosshair { overwrite: false })
+        let .Installed { command: load, .. } = s.dialog else { assert false; return }
+        assert load == "set cg_drawCrosshair 0; set cg_drawCrosshair 42"
+        // Another session has to ask first, and can open the design.
+        let other = State.new()
+        send(mut other, .Slot("42"))
+        assert run_effect(mut other, ROOT, .InstallCrosshair { overwrite: false }) && other.dialog == .ReplaceCrosshair
+        send(mut other, .Close)
+        other.work.cross = Shape.Ex.start()
+        assert run_effect(mut other, ROOT, .OpenSlot)
+        assert other.work.cross == s.work.cross
+    }
+}
+
+test "opening a broken pack explains itself and keeps the current one" {
+    provide { std.sys.MemFs } {
+        let s = State.new()
+        let before = s.work.clone()
+        std.sys.Fs.make_dir_all("$ROOT/ui/hud/bad")?
+        std.sys.Fs.write("$ROOT/ui/hud/bad/hud.json", std.bytes.of_str("{"))?
+        assert run_effect(mut s, ROOT, .OpenPack { name: "bad" })
+        assert s.dialog is .Failed { .. } && s.work == before
+        let _ = rig(s)
+    }
+}
+
+test "every dialog draws" {
+    let s = State.new()
+    let all: Vec<Dialog> = [
+        .Installed { title: "x is installed", path: "/p", command: hud_command("x") }, .ReplacePack, .ReplaceCrosshair,
+        .Problems { lines: ["one", "two"] }, .Failed { reason: "why" }, .Fonts,
+    ]
+    for d in all {
+        s.dialog = d.clone()
+        let r = rig(s)
+        assert r.w.rect_of(ui.key("root").child("dialog")) is .Some(_)
+        send(mut s, .Close)
+        assert s.dialog == .None
+    }
+}
+
+test "the tint command never sends Quetoo a colour it would swap for white" {
+    assert tint_command(Rgba { r: 0, g: 255, b: 64, a: 255 }) == "set cg_drawCrosshairColor 00ff40; set cg_drawCrosshairAlpha 1"
+    assert tint_command(Rgba { r: 255, g: 0, b: 0, a: 128 }).ends_with("Alpha 0.50")
+    assert tint_command(Rgba { a: 255 }).contains("010101")
+}

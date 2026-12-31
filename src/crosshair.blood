@@ -1,0 +1,298 @@
+/// Parametric crosshairs: white shapes the game tints, over black shapes it cannot.
+namespace hud_studio
+
+@derive(Copy, Eq, Show)
+pub enum Shape { RingDot, Cross, Ticks, ArcsDot, ArcsPlus, SquareDot, Ex }
+
+pub const SHAPES: [Shape; 7] = [.RingDot, .Cross, .Ticks, .ArcsDot, .ArcsPlus, .SquareDot, .Ex]
+
+pub fn Shape.title(s: Shape) -> str {
+    match s {
+        .RingDot => "Ring + Dot"
+        .Cross => "Cross"
+        .Ticks => "4 Ticks"
+        .ArcsDot => "4 Arcs + Dot"
+        .ArcsPlus => "4 Arcs + Plus"
+        .SquareDot => "Square Dot"
+        .Ex => "X"
+    }
+}
+
+/// Dimensions on Quetoo's 256 by 256 grid, which it draws at 32 HUD pixels.
+@derive(Copy, Eq, Show)
+pub struct Crosshair {
+    pub shape: Shape = .RingDot
+    pub radius: f32 = 72.0
+    pub thickness: f32 = 12.0
+    pub dot: f32 = 12.0
+    pub gap: f32 = 28.0
+    pub arm: f32 = 48.0
+    pub outline: f32 = 6.0
+}
+
+/// The sizes a shape uses, so the inspector only offers sliders that do something.
+@derive(Copy, Eq, Show)
+pub enum Dim { Radius, Thickness, Dot, Gap, Arm, Outline }
+
+pub fn Shape.dims(s: Shape) -> Vec<Dim> {
+    match s {
+        .RingDot => [.Radius, .Thickness, .Dot, .Outline]
+        .Cross | .Ex => [.Arm, .Thickness, .Gap, .Dot, .Outline]
+        .Ticks => [.Radius, .Arm, .Thickness, .Dot, .Outline]
+        .ArcsDot => [.Radius, .Thickness, .Gap, .Dot, .Outline]
+        .ArcsPlus => [.Radius, .Thickness, .Gap, .Arm, .Outline]
+        .SquareDot => [.Dot, .Outline]
+    }
+}
+
+pub fn Dim.title(d: Dim, s: Shape) -> str {
+    match d {
+        .Radius => "Radius"
+        .Thickness => "Thickness"
+        .Dot => if s == .SquareDot { "Size" } else { "Dot" }
+        .Gap => "Gap"
+        .Arm => if s == .ArcsPlus { "Plus" } else { "Length" }
+        .Outline => "Outline"
+    }
+}
+
+/// The range of a dimension, as (min, max).
+pub fn Dim.span(d: Dim) -> (f32, f32) {
+    match d {
+        .Radius => (8.0, 120.0)
+        .Thickness => (2.0, 48.0)
+        .Dot => (0.0, 48.0)
+        .Gap => (0.0, 96.0)
+        .Arm => (4.0, 112.0)
+        .Outline => (0.0, 16.0)
+    }
+}
+
+pub fn Crosshair.get(c: Crosshair, d: Dim) -> f32 {
+    match d {
+        .Radius => c.radius
+        .Thickness => c.thickness
+        .Dot => c.dot
+        .Gap => c.gap
+        .Arm => c.arm
+        .Outline => c.outline
+    }
+}
+
+pub fn Crosshair.set(mut c: Crosshair, d: Dim, value: f32) {
+    let (lo, hi) = d.span()
+    let ok = if std.f32.is_finite(value) { value } else { lo }
+    let v = std.f32.round(std.num.clamp<f32>(ok, lo, hi))
+    match d {
+        .Radius => c.radius = v
+        .Thickness => c.thickness = v
+        .Dot => c.dot = v
+        .Gap => c.gap = v
+        .Arm => c.arm = v
+        .Outline => c.outline = v
+    }
+}
+
+/// A shape's starting dimensions.
+pub fn Shape.start(s: Shape) -> Crosshair {
+    match s {
+        .RingDot => Crosshair {}
+        .Cross => Crosshair { shape: s, arm: 56.0, thickness: 14.0, gap: 24.0, dot: 0.0 }
+        .Ticks => Crosshair { shape: s, radius: 96.0, arm: 32.0, thickness: 14.0, dot: 10.0 }
+        .ArcsDot => Crosshair { shape: s, radius: 84.0, gap: 44.0 }
+        .ArcsPlus => Crosshair { shape: s, radius: 88.0, gap: 44.0, arm: 24.0, thickness: 10.0 }
+        .SquareDot => Crosshair { shape: s, dot: 16.0 }
+        .Ex => Crosshair { shape: s, arm: 56.0, thickness: 14.0, gap: 20.0, dot: 0.0 }
+    }
+}
+
+/// How far the drawing reaches from the centre. The grid ends at 128.
+pub fn Crosshair.reach(c: Crosshair) -> f32 {
+    let dot = c.dot + c.outline
+    let body = match c.shape {
+        .RingDot | .ArcsDot | .ArcsPlus => c.radius + c.thickness * 0.5 + c.outline
+        .Cross => c.gap + c.arm + c.outline
+        .Ticks => c.radius + c.outline
+        .SquareDot => 0.0
+        .Ex => (c.gap + c.arm + c.outline + c.thickness * 0.5 + c.outline) * 0.7071
+    }
+    std.num.max<f32>(body, dot)
+}
+
+/// Two decimals at most, with no exponent: the plainest number an SVG reader can meet.
+priv fn num(v: f32) -> str {
+    let hundredths = std.f32.round(v * 100.0).to_i64()
+    let sign = if hundredths < 0 { "-" } else { "" }
+    let n = if hundredths < 0 { -hundredths } else { hundredths }
+    let whole = n / 100
+    let rest = n % 100
+    if rest == 0 { return "$sign$whole" }
+    if rest < 10 { return "$sign$whole.0$rest" }
+    if rest % 10 == 0 { return "$sign$whole.${rest / 10}" }
+    "$sign$whole.$rest"
+}
+
+priv const MID: f32 = 128.0
+
+priv fn push_disc(mut out: str, r: f32, ink: str) {
+    if r > 0.0 { out.push("<circle cx=\"128\" cy=\"128\" r=\"${num(r)}\" fill=\"$ink\"/>\n") }
+}
+
+priv fn push_box(mut out: str, x: f32, y: f32, w: f32, h: f32, ink: str) {
+    if w <= 0.0 || h <= 0.0 { return }
+    out.push("<rect x=\"${num(x)}\" y=\"${num(y)}\" width=\"${num(w)}\" height=\"${num(h)}\" fill=\"$ink\"/>\n")
+}
+
+/// Four bars from `from` to `to` along the axes, `half` to each side, grown by `o`.
+priv fn push_bars(mut out: str, from: f32, to: f32, half: f32, o: f32, ink: str) {
+    let near = std.num.max<f32>(from - o, 0.0)
+    let len = to + o - near
+    let w = (half + o) * 2.0
+    push_box(mut out, MID - half - o, MID - to - o, w, len, ink)
+    push_box(mut out, MID - half - o, MID + near, w, len, ink)
+    push_box(mut out, MID - to - o, MID - half - o, len, w, ink)
+    push_box(mut out, MID + near, MID - half - o, len, w, ink)
+}
+
+/// The same four bars turned by 45 degrees.
+priv fn push_diagonals(mut out: str, from: f32, to: f32, half: f32, o: f32, ink: str) {
+    let near = std.num.max<f32>(from - o, 0.0)
+    let far = to + o
+    let side = half + o
+    let k: f32 = 0.70710677
+    let dirs: [(f32, f32); 4] = [(k, k), (-k, k), (-k, -k), (k, -k)]
+    for i in 0..4u64 {
+        let (dx, dy) = dirs[i]
+        let path = "M"
+        let corners: [(f32, f32); 4] = [(near, side), (far, side), (far, -side), (near, -side)]
+        for j in 0..4u64 {
+            let (along, off) = corners[j]
+            if j > 0 { path.push(" L") }
+            path.push("${num(MID + dx * along - dy * off)} ${num(MID + dy * along + dx * off)}")
+        }
+        out.push("<path d=\"$path Z\" fill=\"$ink\"/>\n")
+    }
+}
+
+/// Four arcs centred on the diagonals, `gap` apart, grown by `o` on every side including the ends.
+priv fn push_arcs(mut out: str, r: f32, half: f32, gap: f32, o: f32, ink: str) {
+    let outer = r + half + o
+    let inner = std.num.max<f32>(r - half - o, 0.0)
+    let quarter: f32 = 1.5707964
+    let open = std.num.clamp<f32>((gap * 0.5 - o) / r, 0.0, quarter * 0.5 - 0.02)
+    for i in 0..4u64 {
+        let a0 = quarter * i.to_f32() + open
+        let a1 = quarter * (i.to_f32() + 1.0) - open
+        let path = "M${num(MID + std.f32.cos(a0) * outer)} ${num(MID + std.f32.sin(a0) * outer)}"
+        path.push(" A${num(outer)} ${num(outer)} 0 0 1 ${num(MID + std.f32.cos(a1) * outer)} ${num(MID + std.f32.sin(a1) * outer)}")
+        path.push(" L${num(MID + std.f32.cos(a1) * inner)} ${num(MID + std.f32.sin(a1) * inner)}")
+        if inner > 0.0 {
+            path.push(" A${num(inner)} ${num(inner)} 0 0 0 ${num(MID + std.f32.cos(a0) * inner)} ${num(MID + std.f32.sin(a0) * inner)}")
+        }
+        out.push("<path d=\"$path Z\" fill=\"$ink\"/>\n")
+    }
+}
+
+priv fn push_ring(mut out: str, r: f32, half: f32, o: f32, ink: str) {
+    let inner = r - half - o
+    if inner <= 0.0 {
+        push_disc(mut out, r + half + o, ink)
+    } else {
+        out.push("<circle cx=\"128\" cy=\"128\" r=\"${num(r)}\" fill=\"none\" stroke=\"$ink\" stroke-width=\"${num((half + o) * 2.0)}\"/>\n")
+    }
+}
+
+/// One pass over the shape. `o` grows it for the outline.
+priv fn push_shape(mut out: str, c: Crosshair, o: f32, ink: str) {
+    let half = c.thickness * 0.5
+    match c.shape {
+        .RingDot => push_ring(mut out, c.radius, half, o, ink)
+        .Cross => push_bars(mut out, c.gap, c.gap + c.arm, half, o, ink)
+        .Ticks => push_bars(mut out, std.num.max<f32>(c.radius - c.arm, 0.0), c.radius, half, o, ink)
+        .ArcsDot => push_arcs(mut out, c.radius, half, c.gap, o, ink)
+        .ArcsPlus => {
+            push_arcs(mut out, c.radius, half, c.gap, o, ink)
+            push_box(mut out, MID - c.arm - o, MID - half - o, (c.arm + o) * 2.0, (half + o) * 2.0, ink)
+            push_box(mut out, MID - half - o, MID - c.arm - o, (half + o) * 2.0, (c.arm + o) * 2.0, ink)
+        }
+        .SquareDot => push_box(mut out, MID - c.dot - o, MID - c.dot - o, (c.dot + o) * 2.0, (c.dot + o) * 2.0, ink)
+        .Ex => push_diagonals(mut out, c.gap, c.gap + c.arm, half, o, ink)
+    }
+    if c.shape != .SquareDot && c.shape != .ArcsPlus && c.dot > 0.0 { push_disc(mut out, c.dot + o, ink) }
+}
+
+priv const MARK: str = "<!-- hud-studio"
+
+/// The finished file. The comment lets the studio open the design again.
+pub fn Crosshair.svg(c: Crosshair) -> str {
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\">\n"
+    let shape: u64 = 0
+    for i in 0..7u64 { if SHAPES[i] == c.shape { shape = i } }
+    out.push("$MARK $shape ${num(c.radius)} ${num(c.thickness)} ${num(c.dot)} ${num(c.gap)} ${num(c.arm)} ${num(c.outline)} -->\n")
+    if c.outline > 0.0 { push_shape(mut out, c, c.outline, "#000000") }
+    push_shape(mut out, c, 0.0, "#ffffff")
+    out.push("</svg>\n")
+    out
+}
+
+/// Reads back a design this app wrote, or `.None` for any other SVG.
+pub fn read_crosshair(text: str) -> Option<Crosshair> {
+    let at = text.find(MARK) ?? text.len()
+    if at == text.len() { return .None }
+    let end = text.find_from("-->", at) ?? text.len()
+    if end == text.len() { return .None }
+    let words = squash(text[at + MARK.len()..end]).split(" ")
+    if words.len() != 7 { return .None }
+    let nums: Vec<f32> = []
+    for w in words { nums.push((std.num.parse_f64(w) catch { std.Malformed { .. } => return .None }).to_f32()) }
+    if nums[0] < 0.0 || nums[0] > 6.0 { return .None }
+    let c = Crosshair { shape: SHAPES[nums[0].to_u64()] }
+    let dims: [Dim; 6] = [.Radius, .Thickness, .Dot, .Gap, .Arm, .Outline]
+    for i in 0..6u64 { c.set(dims[i], nums[i + 1]) }
+    .Some(c)
+}
+
+/// Multiplies a tint into straight RGBA pixels, as Quetoo's fragment shader does.
+pub fn tint_pixels(mut px: Vec<u8>, tint: Rgba) {
+    let i: u64 = 0
+    while i + 3 < px.len() {
+        px[i] = (px[i].to_u64() * tint.r.to_u64() / 255).to_u8()
+        px[i + 1] = (px[i + 1].to_u64() * tint.g.to_u64() / 255).to_u8()
+        px[i + 2] = (px[i + 2].to_u64() * tint.b.to_u64() / 255).to_u8()
+        px[i + 3] = (px[i + 3].to_u64() * tint.a.to_u64() / 255).to_u8()
+        i += 4
+    }
+}
+
+/// Hue in degrees, saturation and lightness from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Hsl { pub h: f32, pub s: f32, pub l: f32 }
+
+pub fn Rgba.hsl(c: Rgba) -> Hsl {
+    let r = c.r.to_f32() / 255.0
+    let g = c.g.to_f32() / 255.0
+    let b = c.b.to_f32() / 255.0
+    let hi = std.num.max<f32>(r, std.num.max<f32>(g, b))
+    let lo = std.num.min<f32>(r, std.num.min<f32>(g, b))
+    let d = hi - lo
+    let l = (hi + lo) * 0.5
+    if d <= 0.0 { return Hsl { h: 0.0, s: 0.0, l } }
+    let h = if hi == r { (g - b) / d } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    let turn = h * 60.0
+    Hsl { h: if turn < 0.0 { turn + 360.0 } else { turn }, s: d / (1.0 - std.f32.abs(2.0 * l - 1.0)), l }
+}
+
+pub fn Hsl.rgb(k: Hsl, alpha: u8) -> Rgba {
+    let c = (1.0 - std.f32.abs(2.0 * k.l - 1.0)) * k.s
+    let h = (if k.h >= 360.0 { 0.0 } else { k.h }) / 60.0
+    let pair = h - std.f32.floor(h / 2.0) * 2.0
+    let x = c * (1.0 - std.f32.abs(pair - 1.0))
+    let zero: f32 = 0.0
+    let (r, g, b) = if h < 1.0 { (c, x, zero) } else if h < 2.0 { (x, c, zero) } else if h < 3.0 { (zero, c, x) }
+        else if h < 4.0 { (zero, x, c) } else if h < 5.0 { (x, zero, c) } else { (c, zero, x) }
+    let m = k.l - c * 0.5
+    Rgba {
+        r: std.f32.round((r + m) * 255.0).to_u8(), g: std.f32.round((g + m) * 255.0).to_u8(),
+        b: std.f32.round((b + m) * 255.0).to_u8(), a: alpha,
+    }
+}

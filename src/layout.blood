@@ -1,0 +1,768 @@
+/// A port of ObjectivelyMVC's cascade and layout, so the preview places widgets where Quetoo does.
+namespace hud_studio
+
+/// The five families Quetoo registers. Nothing else loads.
+pub const FAMILIES: [str; 5] = ["Coda", "Share Tech Mono", "M PLUS U", "Barlow Condensed", "Rajdhani"]
+
+pub fn family_index(name: str) -> Option<u64> {
+    for i in 0..5u64 { if FAMILIES[i] == name { return .Some(i) } }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Along { Default, Fill, FillEqually }
+
+@derive(Copy, Eq, Show)
+pub enum LetterCase { None, Upper, Lower, Capital }
+
+@derive(Copy, Eq, Show)
+pub struct Edges { pub a: i64 = 0, pub b: i64 = 0, pub c: i64 = 0, pub d: i64 = 0 }
+
+/// Every property the studio reads, resolved for one widget. Alignment is 0 for unset, then 1 to 3.
+@derive(Copy, Eq, Show)
+pub struct Look {
+    pub across: u64 = 0
+    pub down: u64 = 0
+    pub mask_w: bool = false
+    pub mask_h: bool = false
+    pub contain: bool = false
+    pub w: i64 = 0
+    pub h: i64 = 0
+    pub left: i64 = 0
+    pub top: i64 = 0
+    pub min_w: i64 = 0
+    pub min_h: i64 = 0
+    pub max_w: i64 = 0
+    pub max_h: i64 = 0
+    /// Top, right, bottom, left.
+    pub pad: Edges = Edges {}
+    pub stretch: bool = false
+    pub hidden: bool = false
+    pub bg: Rgba = Rgba {}
+    pub to: Rgba = Rgba {}
+    pub angle: i64 = 0
+    pub border: Rgba = Rgba {}
+    pub border_w: i64 = 0
+    pub radius: i64 = 0
+    /// Top left, top right, bottom right, bottom left.
+    pub cut: Edges = Edges {}
+    pub sideways: bool = false
+    pub along: Along = .Default
+    pub spacing: i64 = 0
+    pub reversed: bool = false
+    pub color: Rgba = Rgba { r: 248, g: 248, b: 255, a: 255 }
+    pub family: u64 = 0
+    pub size: i64 = 16
+    pub letters: LetterCase = .None
+}
+
+pub fn Look.is_cut(k: Look) -> bool { k.cut != Edges {} }
+
+/// Reads any colour form `bindColor` accepts.
+pub fn parse_color(value: str) -> Option<Rgba> {
+    if value.starts_with("#") { return parse_hex(value) }
+    if value == "transparent" { return .Some(Rgba {}) }
+    if value == "charcoal" { return .Some(Rgba { r: 54, g: 69, b: 79, a: 255 }) }
+    let parts = value.replace(",", " ").split(" ")
+    if parts.len() >= 4 {
+        let out: [u8; 4] = [0, 0, 0, 0]
+        let n: u64 = 0
+        for p in parts {
+            if p.is_empty() { continue }
+            let v = std.num.parse_f64(p) catch { std.Malformed { .. } => return .None }
+            if n == 4 || v < 0.0 || v > 255.0 { return .None }
+            out[n] = (if v > 0.0 && v < 1.0 { v * 255.0 } else { v }).to_u8()
+            n += 1
+        }
+        if n != 4 { return .None }
+        return .Some(Rgba { r: out[0], g: out[1], b: out[2], a: out[3] })
+    }
+    let bytes = std.bytes.of_str(std.text.ascii_lower_str(value))
+    match svg.parse_color(bytes, svg.Span { start: 0, end: bytes.len() }) {
+        .Some(c) => .Some(Rgba { r: c.r, g: c.g, b: c.b, a: c.a })
+        .None => .None
+    }
+}
+
+priv fn int_of(value: str) -> Option<i64> {
+    let n: Option<i64> = try std.num.parse_i64(value)
+    n
+}
+
+/// One value for every side, or one per side.
+priv fn edges_of(value: str) -> Option<Edges> {
+    let n: Vec<i64> = []
+    for p in value.replace(",", " ").split(" ") {
+        if p.is_empty() { continue }
+        let .Some(v) = int_of(p) else { return .None }
+        n.push(v)
+    }
+    if n.len() == 1 { return .Some(Edges { a: n[0], b: n[0], c: n[0], d: n[0] }) }
+    if n.len() == 4 { return .Some(Edges { a: n[0], b: n[1], c: n[2], d: n[3] }) }
+    .None
+}
+
+priv fn set_alignment(mut k: Look, value: str) {
+    k.across = 0
+    k.down = 0
+    for raw in value.split("-") {
+        match raw.trim() {
+            "left" => k.across = 1
+            "center" => k.across = 2
+            "right" => k.across = 3
+            "top" => k.down = 1
+            "middle" => k.down = 2
+            "bottom" => k.down = 3
+            _ => {}
+        }
+    }
+}
+
+/// Applies one declaration. Unknown names and values change nothing, as in ObjectivelyMVC.
+pub fn Look.apply(mut k: Look, name: str, value: str) {
+    match name {
+        "alignment" => set_alignment(mut k, value)
+        "autoresizing-mask" => {
+            k.mask_w = false
+            k.mask_h = false
+            k.contain = false
+            for raw in value.split("|") {
+                match raw.trim() {
+                    "width" => k.mask_w = true
+                    "height" => k.mask_h = true
+                    "fill" => {
+                        k.mask_w = true
+                        k.mask_h = true
+                    }
+                    "contain" | "fit" => k.contain = true
+                    _ => {}
+                }
+            }
+        }
+        "axis" => k.sideways = value == "horizontal"
+        "distribution" => k.along = if value == "fill" { .Fill } else if value == "fill-equally" { .FillEqually } else { .Default }
+        "reversed" => k.reversed = value == "true"
+        "stretch" => k.stretch = value == "true"
+        "visibility" => k.hidden = value == "hidden"
+        "background-color" => k.bg = parse_color(value) ?? k.bg
+        "background-gradient-color" => k.to = parse_color(value) ?? k.to
+        "border-color" => k.border = parse_color(value) ?? k.border
+        "color" => k.color = parse_color(value) ?? k.color
+        "font-family" => k.family = family_index(value) ?? 0
+        "text-transform" => k.letters = match value {
+            "uppercase" => .Upper
+            "lowercase" => .Lower
+            "capitalize" => .Capital
+            _ => .None
+        }
+        "padding" => k.pad = edges_of(value) ?? k.pad
+        "corner-cut" => k.cut = edges_of(value) ?? k.cut
+        "min-size" | "max-size" => {
+            let parts = value.split(" ")
+            let w = int_of(parts[0]) ?? 0
+            let h = int_of(parts[parts.len() - 1]) ?? 0
+            if name == "min-size" {
+                k.min_w = w
+                k.min_h = h
+            } else {
+                k.max_w = w
+                k.max_h = h
+            }
+        }
+        _ => {
+            let .Some(n) = int_of(value) else { return }
+            match name {
+                "width" => k.w = n
+                "height" => k.h = n
+                "left" => k.left = n
+                "top" => k.top = n
+                "min-width" => k.min_w = n
+                "min-height" => k.min_h = n
+                "max-width" => k.max_w = n
+                "max-height" => k.max_h = n
+                "padding-top" => k.pad.a = n
+                "padding-right" => k.pad.b = n
+                "padding-bottom" => k.pad.c = n
+                "padding-left" => k.pad.d = n
+                "corner-cut-top-left" => k.cut.a = n
+                "corner-cut-top-right" => k.cut.b = n
+                "corner-cut-bottom-right" => k.cut.c = n
+                "corner-cut-bottom-left" => k.cut.d = n
+                "background-gradient-angle" => k.angle = n
+                "border-width" => k.border_w = n
+                "border-radius" => k.radius = n
+                "spacing" => k.spacing = n
+                "font-size" => k.size = n
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Which pictogram an `ImageView` shows.
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    None, Health, Armor, Ammo, Quad, Shield, Ghost, Mega, Blaster, Shotgun, Machinegun, Grenade, Rocket, Lightning, Railgun
+}
+
+/// The game state the preview pretends to be in.
+@derive(Copy, Eq, Show)
+pub enum Scene { Everything, LowVitals, Spawn, TeamGame }
+
+/// A widget as Quetoo builds it at run time, with template children and live values.
+pub struct Live {
+    pub class: str
+    pub id: str = ""
+    pub classes: Vec<str> = []
+    pub kids: Vec<u64> = []
+    pub parent: u64 = NONE
+    /// The `hud.json` widget it came from.
+    pub source: u64 = NONE
+    pub text: str = ""
+    pub icon: Icon = .None
+    pub alpha: f32 = 1.0
+    /// A colour the game writes inline, which no stylesheet can change.
+    pub ink: Option<Rgba> = .None
+    pub gone: bool = false
+    pub inline: Vec<Decl> = []
+    pub look: Look = Look {}
+    pub fit_w: i64 = 0
+    pub fit_h: i64 = 0
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub w: i64 = 0
+    pub h: i64 = 0
+}
+
+pub struct Stage { pub nodes: Vec<Live> = [] }
+
+pub const WHITE: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 }
+priv const YELLOW: Rgba = Rgba { r: 255, g: 255, b: 0, a: 255 }
+priv const RED: Rgba = Rgba { r: 255, g: 0, b: 0, a: 255 }
+
+priv fn grow(mut st: Stage, parent: u64, move n: Live) -> u64 {
+    let ix = st.nodes.len()
+    n.parent = parent
+    st.nodes.push(move n)
+    if parent != NONE { st.nodes[parent].kids.push(ix) }
+    ix
+}
+
+priv fn text_child(mut st: Stage, parent: u64, id: str, classes: Vec<str>, text: str, ink: Option<Rgba>) -> u64 {
+    grow(mut st, parent, Live { class: "Text", id: id.clone(), classes: classes.clone(), text: text.clone(), ink })
+}
+
+priv fn icon_child(mut st: Stage, parent: u64, icon: Icon, alpha: f32) {
+    let _ = grow(mut st, parent, Live { class: "ImageView", id: "icon", icon, alpha })
+}
+
+/// Quetoo's own colour rule for vitals: white, yellow under `med`, red under `low`.
+priv fn vital_ink(value: i64, med: i64, low: i64) -> Rgba {
+    if value < low { RED } else if value < med { YELLOW } else { WHITE }
+}
+
+priv fn fill_stat(mut st: Stage, me: u64, n: Node, scene: Scene) {
+    let stat = n.word("stat")
+    let low = scene == .LowVitals
+    let (value, ink, icon) = match stat {
+        "armor" => {
+            let v: i64 = if scene == .Spawn { 0 } else if low { 20 } else { 100 }
+            (v, vital_ink(v, 50, 25), Icon.Armor)
+        }
+        "ammo" => {
+            let v: i64 = if scene == .Spawn { 0 } else if low { 3 } else { 45 }
+            (v, vital_ink(v, 0, 10), Icon.Rocket)
+        }
+        _ => {
+            let v: i64 = if low { 18 } else { 125 }
+            (v, vital_ink(v, 75, 25), Icon.Health)
+        }
+    }
+    st.nodes[me].gone = value <= 0
+    let labels = grow(mut st, me, Live { class: "StackView", id: "labels", classes: ["labels"] })
+    let caption = n.word("caption")
+    let cap = text_child(mut st, labels, "caption", ["caption"], caption, .None)
+    st.nodes[cap].gone = caption.is_empty()
+    let _ = text_child(mut st, labels, "value", ["value", "number"], std.text.show(value), .Some(ink))
+    icon_child(mut st, me, icon, 1.0)
+}
+
+priv fn fill_counter(mut st: Stage, me: u64, n: Node, scene: Scene) {
+    let caption = n.word("caption")
+    let value = match n.class {
+        "TimeView" => "7:42"
+        "FpsView" => "240"
+        "PingView" => if scene == .LowVitals { "184" } else { "32" }
+        _ => match n.word("stat") {
+            "deaths" => "9"
+            _ => "17"
+        }
+    }
+    let ink: Option<Rgba> = .None
+    if n.class == "TeamScoreView" {
+        let team = n.word("team")
+        let plays = scene == .TeamGame && (team == "1" || team == "2")
+        st.nodes[me].gone = !plays
+        caption = if team == "1" { "Red" } else { "Blue" }
+        value = if team == "1" { "3" } else { "2" }
+        ink = .Some(if team == "1" { Rgba { r: 255, g: 60, b: 60, a: 255 } } else { Rgba { r: 80, g: 140, b: 255, a: 255 } })
+    }
+    let _ = text_child(mut st, me, "caption", ["caption"], caption, .None)
+    let classes: Vec<str> = ["value", "number"]
+    if n.class == "PingView" && scene == .LowVitals { classes.push("lagging") }
+    let _ = text_child(mut st, me, "value", classes, value, ink)
+}
+
+priv fn fill_powerup(mut st: Stage, me: u64, n: Node, scene: Scene) {
+    let timer = n.class == "ItemTimerView"
+    let which = if timer { n.word("item") } else { n.word("powerup") }
+    let icon: Icon = match which {
+        "mega" => .Mega
+        "invulnerability" => .Shield
+        "invisibility" => .Ghost
+        _ => .Quad
+    }
+    let seconds: i64 = if timer {
+        if which == "mega" { 14 } else if which == "invisibility" { 52 } else if which == "quad" { 27 } else { 0 }
+    } else if scene == .LowVitals {
+        if icon == .Quad { 3 } else { 0 }
+    } else if icon == .Quad {
+        24
+    } else if icon == .Shield {
+        11
+    } else {
+        0
+    }
+    st.nodes[me].gone = seconds == 0 || scene == .Spawn
+    icon_child(mut st, me, icon, 1.0)
+    let ink = if seconds < 5 { RED } else { WHITE }
+    let _ = text_child(mut st, me, "value", ["number"], std.text.show(seconds), .Some(ink))
+}
+
+priv fn fill_weapon_bar(mut st: Stage, me: u64, scene: Scene) {
+    st.nodes[me].gone = scene == .Spawn
+    let _ = text_child(mut st, me, "", [], "Rocket Launcher", .None)
+    let slots = grow(mut st, me, Live { class: "StackView" })
+    let guns: [Icon; 7] = [.Blaster, .Shotgun, .Machinegun, .Grenade, .Rocket, .Lightning, .Railgun]
+    for i in 0..7u64 {
+        let classes: Vec<str> = ["slot"]
+        let held = guns[i] == .Rocket
+        if held { classes.push("selected") }
+        let slot = grow(mut st, slots, Live { class: "View", classes: move classes })
+        // cg_selectWeaponAlpha defaults to 0.5.
+        icon_child(mut st, slot, guns[i], if held { 1.0 } else { 0.5 })
+    }
+}
+
+priv fn build(mut st: Stage, t: Tree, ix: u64, parent: u64, scene: Scene) {
+    let n = t.nodes[ix]
+    if n.off { return }
+    let me = grow(mut st, parent, Live { class: n.class.clone(), id: n.id.clone(), classes: n.classes.clone(), source: ix })
+    let style = n.inlet("style")
+    if !style.is_empty() {
+        let v = std.json.Value.parse(style) catch { std.json.Bad { .. } => std.json.Value.Null }
+        if v is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let val = values.get(i)
+                st.nodes[me].inline.push(Decl { name: keys.get(i).clone(), value: val.as_str() ?? val.encode() })
+            }
+        }
+    }
+    if is_a(n.class, "StatView") {
+        fill_stat(mut st, me, n, scene)
+    } else if is_a(n.class, "CounterView") {
+        fill_counter(mut st, me, n, scene)
+    } else if is_a(n.class, "PowerupView") {
+        fill_powerup(mut st, me, n, scene)
+    } else {
+        match n.class {
+            "PickupView" => {
+                st.nodes[me].gone = scene == .Spawn
+                icon_child(mut st, me, .Mega, 1.0)
+                let _ = text_child(mut st, me, "name", [], "Mega Health", .None)
+            }
+            "WeaponBarView" => fill_weapon_bar(mut st, me, scene)
+            "TargetNameView" => {
+                st.nodes[me].text = "Enforcer"
+                st.nodes[me].gone = scene == .Spawn
+                if scene == .TeamGame { st.nodes[me].ink = .Some(Rgba { r: 80, g: 140, b: 255, a: 255 }) }
+            }
+            "Text" => st.nodes[me].text = n.word("text")
+            // Only shown at moments the preview doesn't act out.
+            "RespawnTimerView" | "CenterPrintView" | "VoteView" | "SpectatorView" | "ChaseView" | "BlendView"
+            | "TeamBannerView" => st.nodes[me].gone = true
+            _ => {}
+        }
+    }
+    for k in n.kids { build(mut st, t, k, me, scene) }
+}
+
+priv fn simple_hits(st: Stage, ix: u64, s: Simple) -> bool {
+    let n = st.nodes[ix]
+    match s.kind {
+        .Any => true
+        .Type => is_a(n.class, s.name)
+        .Class => n.classes.contains(s.name)
+        .Id => n.id == s.name
+        .Pseudo => {
+            if n.parent == NONE { return false }
+            let peers = st.nodes[n.parent].kids
+            let at: u64 = 0
+            for i in 0..peers.len() { if peers[i] == ix { at = i } }
+            match s.name {
+                "first-child" => at == 0
+                "last-child" => at + 1 == peers.len()
+                // ObjectivelyMVC counts from zero here, the other way round from the web.
+                "nth-child(even)" => at % 2 == 0
+                "nth-child(odd)" => at % 2 == 1
+                _ => false
+            }
+        }
+    }
+}
+
+priv fn compound_hits(st: Stage, ix: u64, c: Compound) -> bool {
+    for s in c.parts { if !simple_hits(st, ix, s) { return false } }
+    true
+}
+
+/// Whether `sel`, up to and including compound `last`, matches the widget.
+priv fn hits_from(st: Stage, ix: u64, sel: Selector, last: u64) -> bool {
+    if !compound_hits(st, ix, sel.seqs[last]) { return false }
+    if last == 0 { return true }
+    let up = st.nodes[ix].parent
+    if up == NONE { return false }
+    match sel.seqs[last].how {
+        .Child => hits_from(st, up, sel, last - 1)
+        .Descendant => {
+            let at = up
+            while at != NONE {
+                if hits_from(st, at, sel, last - 1) { return true }
+                at = st.nodes[at].parent
+            }
+            false
+        }
+        .Sibling | .Adjacent => {
+            let near = sel.seqs[last].how == .Adjacent
+            let peers = st.nodes[up].kids
+            let me: u64 = 0
+            for i in 0..peers.len() { if peers[i] == ix { me = i } }
+            for i in 0..peers.len() {
+                if i == me || (near && i + 1 != me && me + 1 != i) { continue }
+                if hits_from(st, peers[i], sel, last - 1) { return true }
+            }
+            false
+        }
+    }
+}
+
+pub fn Stage.hits(st: Stage, ix: u64, sel: Selector) -> bool { hits_from(st, ix, sel, sel.seqs.len() - 1) }
+
+/// ObjectivelyMVC's weight: 100 per id, 10 per class or pseudo-class, one per class of inheritance for a type.
+pub fn Selector.weight(sel: Selector) -> u64 {
+    let n: u64 = 0
+    for c in sel.seqs {
+        for s in c.parts {
+            n += match s.kind {
+                .Id => 100
+                .Class | .Pseudo => 10
+                .Type => type_weight(s.name)
+                .Any => 0
+            }
+        }
+    }
+    n
+}
+
+priv struct Rank { sel: Selector, weight: u64, rule: u64 }
+
+/// Every selector of a sheet, weakest first; equal weights keep source order.
+priv fn ranks(sheet: Sheet) -> Vec<Rank> {
+    let out: Vec<Rank> = []
+    for i in 0..sheet.rules.len() {
+        for text in sheet.rules[i].selectors {
+            if parse_selector(text) is .Some(sel) {
+                let weight = sel.weight()
+                out.push(Rank { sel: sel.clone(), weight, rule: i })
+            }
+        }
+    }
+    out.sort_by { a, b => if a.weight == b.weight { a.rule.cmp(b.rule) } else { a.weight.cmp(b.weight) } }
+    out
+}
+
+/// What Quetoo's own stylesheets give HUD widgets before a pack is read.
+priv const GAME_CSS: str = """
+StackView { autoresizing-mask: contain; axis: vertical; }
+CrosshairView, #hud BlendView { autoresizing-mask: contain; }
+StatView { axis: horizontal; spacing: 5; }
+StatView > .labels { axis: vertical; }
+PowerupView { axis: horizontal; spacing: 32; }
+PickupView { axis: horizontal; }
+PickupView > Text { alignment: middle; }
+WeaponBarView { axis: vertical; }
+WeaponBarView > StackView { autoresizing-mask: contain; axis: horizontal; spacing: 4; }
+WeaponBarView .slot { autoresizing-mask: contain; }
+#hud { autoresizing-mask: fill; }
+"""
+
+/// Styles every widget. Stylesheets apply one after another, and weight only counts within a sheet,
+/// so a pack always beats the game.
+priv fn dress(mut st: Stage, sheet: Sheet) {
+    let game = parse_css(GAME_CSS)
+    let base = ranks(game.sheet)
+    let order = ranks(sheet)
+    for ix in 0..st.nodes.len() {
+        let k = Look {}
+        if st.nodes[ix].class == "ImageView" {
+            // Every HUD icon starts at 64 by 64.
+            k.w = 64
+            k.h = 64
+        }
+        for r in base {
+            if st.hits(ix, r.sel) {
+                for d in game.sheet.rules[r.rule].decls { k.apply(d.name, d.value) }
+            }
+        }
+        for r in order {
+            if st.hits(ix, r.sel) {
+                for d in sheet.rules[r.rule].decls { k.apply(d.name, d.value) }
+            }
+        }
+        for d in st.nodes[ix].inline { k.apply(d.name, d.value) }
+        if st.nodes[ix].ink is .Some(c) { k.color = c }
+        if st.nodes[ix].gone { k.hidden = true }
+        st.nodes[ix].look = k
+    }
+}
+
+priv struct Claim { name: str, value: str, weight: u64, from: u64, tied: u64 = NONE }
+
+/// Pairs of different rules that set one property on one widget with equal weight. Quetoo's sort is
+/// unstable, so which of them wins is anyone's guess.
+pub fn find_ties(t: Tree, sheet: Sheet) -> Vec<str> {
+    let out: Vec<str> = []
+    if t.nodes.is_empty() { return out }
+    let order = ranks(sheet)
+    for scene in [Scene.Everything, Scene.LowVitals] {
+        let st = Stage {}
+        build(mut st, t, 0, NONE, scene)
+        for ix in 0..st.nodes.len() {
+            let claims: Vec<Claim> = []
+            for i in 0..order.len() {
+                if !st.hits(ix, order[i].sel) { continue }
+                for d in sheet.rules[order[i].rule].decls {
+                    let names = longhands(d.name)
+                    if names.is_empty() { names.push(d.name.clone()) }
+                    for k in 0..names.len() {
+                        claim(mut claims, names[k], side_value(d, k, names.len()), order[i].weight, i)
+                    }
+                }
+            }
+            for c in claims {
+                if c.tied == NONE { continue }
+                let a = std.text.join(sheet.rules[order[c.tied].rule].selectors, ", ")
+                let b = std.text.join(sheet.rules[order[c.from].rule].selectors, ", ")
+                let line = "`$a` and `$b` both set `${c.name}` with equal weight, and Quetoo may pick either."
+                if !out.contains(line) { out.push(line) }
+            }
+        }
+    }
+    out
+}
+
+/// The part of a shorthand's value that lands on longhand `k` of `n`.
+priv fn side_value(d: Decl, k: u64, n: u64) -> str {
+    let parts = d.value.split(" ")
+    if n > 1 && parts.len() == n { parts[k].clone() } else { d.value.clone() }
+}
+
+/// Records what a rule wants for a property. Rules arrive weakest first.
+priv fn claim(mut claims: Vec<Claim>, name: str, value: str, weight: u64, from: u64) {
+    for c in mut claims {
+        if c.name != name { continue }
+        c.tied = if c.weight == weight && c.value != value && c.from != from { c.from } else { NONE }
+        c.value = value.clone()
+        c.weight = weight
+        c.from = from
+        return
+    }
+    claims.push(Claim { name: name.clone(), value: value.clone(), weight, from })
+}
+
+pub fn shape_text(text: str, how: LetterCase) -> str {
+    match how {
+        .None => text.clone()
+        .Upper => std.text.ascii_upper_str(text)
+        .Lower => std.text.ascii_lower_str(text)
+        .Capital => {
+            let out = std.bytes.Bytes.new()
+            let start = true
+            for i in 0..text.len() {
+                let c = text.byte(i)
+                out.push_byte(if start && c >= 'a' && c <= 'z' { c - 32 } else { c })
+                start = c == ' '
+            }
+            out.to_str() ?? text.clone()
+        }
+    }
+}
+
+priv fn bound(v: i64, lo: i64, hi: i64) -> i64 {
+    let n = std.num.max<i64>(v, lo)
+    if hi > 0 { std.num.min<i64>(n, hi) } else { n }
+}
+
+priv fn seen_kids(st: Stage, ix: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in st.nodes[ix].kids { if !st.nodes[k].look.hidden { out.push(k) } }
+    out
+}
+
+/// `sizeThatFits` for a widget and everything under it.
+priv fn measure(mut st: Stage, ix: u64, fonts: Vec<FontInfo>) {
+    let kids = st.nodes[ix].kids.clone()
+    for k in kids { measure(mut st, k, fonts) }
+    let k = st.nodes[ix].look
+    let class = st.nodes[ix].class.clone()
+    if is_a(class, "Text") {
+        let line = shape_text(st.nodes[ix].text, k.letters)
+        st.nodes[ix].fit_w = fonts[k.family].width(line, k.size)
+        st.nodes[ix].fit_h = if line.is_empty() { 0 } else { fonts[k.family].height(k.size) }
+        return
+    }
+    let stacked = is_a(class, "StackView")
+    let w = k.w
+    let h = k.h
+    if stacked || k.contain {
+        w = 0
+        h = 0
+        let seen = seen_kids(st, ix)
+        for c in seen {
+            let n = st.nodes[c]
+            if stacked && k.sideways {
+                w += n.fit_w
+                h = std.num.max<i64>(h, n.fit_h)
+            } else if stacked {
+                w = std.num.max<i64>(w, n.fit_w)
+                h += n.fit_h
+            } else {
+                let free = n.look.across == 0 && n.look.down == 0
+                w = std.num.max<i64>(w, n.fit_w + (if free { n.look.left } else { 0 }))
+                h = std.num.max<i64>(h, n.fit_h + (if free { n.look.top } else { 0 }))
+            }
+        }
+        if stacked && seen.len() > 1 {
+            let gaps = k.spacing * (seen.len() - 1).to_i64()
+            if k.sideways { w += gaps } else { h += gaps }
+        }
+        w += k.pad.b + k.pad.d
+        h += k.pad.a + k.pad.c
+    }
+    st.nodes[ix].fit_w = bound(w, k.min_w, k.max_w)
+    st.nodes[ix].fit_h = bound(h, k.min_h, k.max_h)
+}
+
+priv fn aligned(mode: u64, room: i64, size: i64, free: i64) -> i64 {
+    match mode {
+        1 => 0
+        2 => (room - size) / 2
+        3 => room - size
+        _ => free
+    }
+}
+
+/// Gives a widget its final size and places everything under it. `x` and `y` are absolute.
+priv fn place(mut st: Stage, ix: u64, x: i64, y: i64, w: i64, h: i64) {
+    let k = st.nodes[ix].look
+    let nw = bound(w, k.min_w, k.max_w)
+    let nh = bound(h, k.min_h, k.max_h)
+    st.nodes[ix].x = x
+    st.nodes[ix].y = y
+    st.nodes[ix].w = nw
+    st.nodes[ix].h = nh
+    let ox = x + k.pad.d
+    let oy = y + k.pad.a
+    let room_w = std.num.max<i64>(nw - k.pad.b - k.pad.d, 0)
+    let room_h = std.num.max<i64>(nh - k.pad.a - k.pad.c, 0)
+    let kids = seen_kids(st, ix)
+    if kids.is_empty() { return }
+    if !is_a(st.nodes[ix].class, "StackView") {
+        for c in kids {
+            let n = st.nodes[c].look
+            let cw = bound(if n.mask_w { room_w } else { st.nodes[c].fit_w }, n.min_w, n.max_w)
+            let ch = bound(if n.mask_h { room_h } else { st.nodes[c].fit_h }, n.min_h, n.max_h)
+            place(mut st, c, ox + aligned(n.across, room_w, cw, n.left), oy + aligned(n.down, room_h, ch, n.top), cw, ch)
+        }
+        return
+    }
+    let count = kids.len().to_i64()
+    let room = (if k.sideways { room_w } else { room_h }) - k.spacing * (count - 1)
+    let asked: i64 = 0
+    let stretchy: i64 = 0
+    for c in kids {
+        asked += if k.sideways { st.nodes[c].fit_w } else { st.nodes[c].fit_h }
+        if st.nodes[c].look.stretch { stretchy += 1 }
+    }
+    let spare = if k.along == .Default && stretchy > 0 { std.num.max<i64>(room - asked, 0) } else { 0 }
+    let scale: f32 = if asked > 0 { room.to_f32() / asked.to_f32() } else { 1.0 }
+    let pos: i64 = 0
+    for j in 0..kids.len() {
+        let c = kids[if k.reversed { kids.len() - 1 - j } else { j }]
+        let n = st.nodes[c].look
+        let main = if k.sideways { st.nodes[c].fit_w } else { st.nodes[c].fit_h }
+        match k.along {
+            .Default => {
+                if n.stretch && spare > 0 {
+                    let share = spare / stretchy
+                    main += share
+                    spare -= share
+                    stretchy -= 1
+                }
+            }
+            .Fill => main = (main.to_f32() * scale).to_i64()
+            .FillEqually => main = std.num.max<i64>(room / count, main)
+        }
+        if k.sideways {
+            let ch = bound(if n.mask_h { room_h } else { st.nodes[c].fit_h }, n.min_h, n.max_h)
+            place(mut st, c, ox + pos, oy + aligned(n.down, room_h, ch, n.top), main, ch)
+        } else {
+            let cw = bound(if n.mask_w { room_w } else { st.nodes[c].fit_w }, n.min_w, n.max_w)
+            place(mut st, c, ox + aligned(n.across, room_w, cw, n.left), oy + pos, cw, main)
+        }
+        pos += main + k.spacing
+    }
+}
+
+/// Builds, styles and lays out a HUD on a screen of `w` by `h` HUD pixels.
+pub fn arrange(t: Tree, sheet: Sheet, fonts: Vec<FontInfo>, scene: Scene, w: i64, h: i64) -> Stage {
+    let st = Stage {}
+    if t.nodes.is_empty() { return st }
+    build(mut st, t, 0, NONE, scene)
+    dress(mut st, sheet)
+    measure(mut st, 0, fonts)
+    place(mut st, 0, 0, 0, w, h)
+    st
+}
+
+/// Whether the widget and all its ancestors are visible.
+pub fn Stage.visible(st: Stage, ix: u64) -> bool {
+    let at = ix
+    while at != NONE {
+        if st.nodes[at].look.hidden { return false }
+        at = st.nodes[at].parent
+    }
+    true
+}
+
+/// The first widget `selector` matches, visible ones first.
+pub fn Stage.first(st: Stage, selector: str) -> Option<u64> {
+    let .Some(sel) = parse_selector(selector) else { return .None }
+    let hidden: Option<u64> = .None
+    for i in 0..st.nodes.len() {
+        if !st.hits(i, sel) { continue }
+        if st.visible(i) { return .Some(i) }
+        if hidden is .None { hidden = .Some(i) }
+    }
+    hidden
+}

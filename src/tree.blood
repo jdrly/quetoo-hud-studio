@@ -1,0 +1,288 @@
+/// The widget tree of `hud.json`: the classes Quetoo registers, parsing, and deterministic output.
+namespace hud_studio
+
+pub const NONE: u64 = 0xffffffff
+
+/// Where a widget class may be used.
+@derive(Copy, Eq, Show)
+pub enum Home { Common, OtherGame, NotForHud, Unknown }
+
+/// The superclass of a common HUD class, or "" when the class isn't one.
+pub fn superclass(class: str) -> str {
+    match class {
+        "View" => "Object"
+        "StackView" | "Text" | "ImageView" | "BlendView" | "CrosshairView" | "TeamBannerView" => "View"
+        "StatView" | "CounterView" | "PowerupView" | "PickupView" | "RespawnTimerView" | "WeaponBarView" => "StackView"
+        "TimeView" | "FpsView" | "PingView" | "TeamScoreView" => "CounterView"
+        "ItemTimerView" => "PowerupView"
+        "OverlayText" => "Text"
+        "CenterPrintView" | "TargetNameView" | "VoteView" | "SpectatorView" | "ChaseView" => "OverlayText"
+        _ => ""
+    }
+}
+
+pub fn home_of(class: str) -> Home {
+    match class {
+        "TechView" | "HeldFlagView" | "FlagStatusView" | "RaceRunView" | "SpeedView" | "RunsView" => .OtherGame
+        "NotifyView" | "ChatView" | "VoiceView" | "DemoControlsView" | "CameraControlsView" | "DiagnosticsView"
+        | "ScoreboardView" | "IntermissionView" | "ScoreView" | "ConsoleText" | "TextView" | "TableView" | "Control"
+        | "Button" => .NotForHud
+        // An abstract base: Quetoo's packs only use its subclasses.
+        "OverlayText" => .NotForHud
+        _ => if superclass(class).is_empty() { .Unknown } else { .Common }
+    }
+}
+
+/// Whether `class` is `base` or inherits from it, which is how a type selector matches.
+pub fn is_a(class: str, base: str) -> bool {
+    let at = class.clone()
+    while !at.is_empty() {
+        if at == base { return true }
+        at = superclass(at)
+    }
+    false
+}
+
+/// A type selector's weight: one per class between it and `View`, itself included.
+pub fn type_weight(class: str) -> u64 {
+    let n: u64 = 0
+    let at = class.clone()
+    while !at.is_empty() && at != "Object" {
+        n += 1
+        at = superclass(at)
+    }
+    if n == 0 { 2 } else { n }
+}
+
+/// An inlet the studio carries through unread, as raw JSON.
+@derive(Eq, Show)
+pub struct Inlet { pub key: str, pub json: str }
+
+@derive(Eq, Show)
+pub struct Node {
+    pub class: str = "View"
+    pub id: str = ""
+    pub classes: Vec<str> = []
+    pub inlets: Vec<Inlet> = []
+    pub kids: Vec<u64> = []
+    pub parent: u64 = NONE
+    /// Kept in the editor and left out of the pack: Quetoo writes `visibility` itself every frame.
+    pub off: bool = false
+}
+
+/// An arena of widgets; index 0 is the root.
+@derive(Eq, Show)
+pub struct Tree { pub nodes: Vec<Node> = [] }
+
+@derive(Eq, Show)
+pub struct BadTree { pub reason: str }
+
+priv const MAX_DEPTH: u64 = 32
+
+/// The raw JSON of an inlet, or "".
+pub fn Node.inlet(n: Node, key: str) -> str {
+    for i in n.inlets { if i.key == key { return i.json.clone() } }
+    ""
+}
+
+/// An inlet read as text.
+pub fn Node.word(n: Node, key: str) -> str {
+    let raw = n.inlet(key)
+    if raw.is_empty() { return "" }
+    let v = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return "" }
+    match v.as_str() {
+        .Some(s) => s
+        .None => raw
+    }
+}
+
+pub fn Node.set_inlet(mut n: Node, key: str, move json: str) {
+    let kept: Vec<Inlet> = []
+    let placed = false
+    for i in n.inlets {
+        if i.key != key {
+            kept.push(i.clone())
+        } else if !json.is_empty() {
+            kept.push(Inlet { key: key.clone(), json: json.clone() })
+            placed = true
+        }
+    }
+    if !placed && !json.is_empty() { kept.push(Inlet { key: key.clone(), json: json.clone() }) }
+    n.inlets = move kept
+}
+
+/// Quotes text as a JSON string.
+pub fn json_text(s: str) -> str { std.json.encode<str>(s) }
+
+pub fn Tree.add(mut t: Tree, parent: u64, move n: Node) -> u64 {
+    let ix = t.nodes.len()
+    n.parent = parent
+    t.nodes.push(move n)
+    if parent != NONE { t.nodes[parent].kids.push(ix) }
+    ix
+}
+
+priv fn read_node(mut t: Tree, parent: u64, v: std.json.Value, depth: u64) fails { BadTree } {
+    if depth > MAX_DEPTH { fail BadTree { reason: "Widgets are nested too deeply." } }
+    let .Object { keys, values } = v else { fail BadTree { reason: "Every widget must be a JSON object." } }
+    let n = Node {}
+    let kids: Option<u64> = .None
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        let val = values.get(i)
+        match key {
+            "class" | "identifier" => {
+                let .Some(s) = val.as_str() else { fail BadTree { reason: "`$key` must be text." } }
+                if key == "class" { n.class = s } else { n.id = s }
+            }
+            "classNames" => {
+                if !val.is_array() { fail BadTree { reason: "`classNames` must be a list." } }
+                for k in 0..val.len() {
+                    let .Some(item) = val.at_view(k) else { break }
+                    let .Some(s) = item.as_str() else { fail BadTree { reason: "`classNames` must hold text." } }
+                    n.classes.push(s)
+                }
+            }
+            "subviews" => {
+                if !val.is_array() { fail BadTree { reason: "`subviews` must be a list." } }
+                kids = .Some(i)
+            }
+            _ => n.inlets.push(Inlet { key: key.clone(), json: val.encode() })
+        }
+    }
+    let me = t.add(parent, move n)
+    if kids is .Some(at) {
+        let list = values.get(at)
+        for k in 0..list.len() {
+            let .Some(item) = list.at_view(k) else { break }
+            read_node(mut t, me, item, depth + 1)?
+        }
+    }
+}
+
+pub fn parse_tree(text: str) -> Tree fails { BadTree } {
+    let v = std.json.Value.parse(text) catch { _ => fail BadTree { reason: "hud.json is not valid JSON." } }
+    let t = Tree {}
+    read_node(mut t, NONE, v, 0)?
+    t
+}
+
+priv fn pad(mut out: str, depth: u64) { for _ in 0..depth { out.push("  ") } }
+
+priv fn write_node(mut out: str, t: Tree, ix: u64, depth: u64) {
+    let n = t.nodes[ix]
+    let fields: Vec<str> = []
+    if n.class != "View" || ix == 0 { fields.push("\"class\": ${json_text(n.class)}") }
+    if !n.id.is_empty() { fields.push("\"identifier\": ${json_text(n.id)}") }
+    if !n.classes.is_empty() {
+        let names: Vec<str> = []
+        for c in n.classes { names.push(json_text(c)) }
+        fields.push("\"classNames\": [${std.text.join(names, ", ")}]")
+    }
+    for i in n.inlets { fields.push("${json_text(i.key)}: ${i.json}") }
+    pad(mut out, depth)
+    out.push("{\n")
+    for i in 0..fields.len() {
+        if i > 0 { out.push(",\n") }
+        pad(mut out, depth + 1)
+        out.push(fields[i])
+    }
+    let first = true
+    for k in n.kids {
+        if t.nodes[k].off { continue }
+        if first {
+            if !fields.is_empty() { out.push(",\n") }
+            pad(mut out, depth + 1)
+            out.push("\"subviews\": [\n")
+        } else {
+            out.push(",\n")
+        }
+        first = false
+        write_node(mut out, t, k, depth + 2)
+    }
+    if !first {
+        out.push("\n")
+        pad(mut out, depth + 1)
+        out.push("]")
+    }
+    out.push("\n")
+    pad(mut out, depth)
+    out.push("}")
+}
+
+/// Writes `hud.json`, leaving out widgets that are switched off.
+pub fn emit_tree(t: Tree) -> str {
+    let out = ""
+    if !t.nodes.is_empty() { write_node(mut out, t, 0, 0) }
+    out.push("\n")
+    out
+}
+
+pub fn Tree.by_id(t: Tree, id: str) -> Option<u64> {
+    for i in 0..t.nodes.len() { if t.nodes[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The first widget of exactly `class` whose inlet `key` reads `value` (any, when `key` is "").
+pub fn Tree.find(t: Tree, class: str, key: str, value: str) -> Option<u64> {
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if n.class != class { continue }
+        if key.is_empty() || n.word(key) == value { return .Some(i) }
+        // StatView, CounterView, PowerupView and ItemTimerView each have a default stat.
+        if n.inlet(key).is_empty() && value == default_word(class) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn default_word(class: str) -> str {
+    match class {
+        "StatView" => "health"
+        "CounterView" => "frags"
+        "PowerupView" => "quad"
+        _ => "?"
+    }
+}
+
+/// The widget's outermost ancestor inside `#layout`: the one that anchors it to the screen.
+pub fn Tree.anchor_of(t: Tree, ix: u64) -> u64 {
+    let at = ix
+    while true {
+        let p = t.nodes[at].parent
+        if p == NONE || p == 0 || t.nodes[p].id == "layout" { break }
+        at = p
+    }
+    at
+}
+
+/// Whether the widget and everything above it is switched on.
+pub fn Tree.shown(t: Tree, ix: u64) -> bool {
+    let at = ix
+    while at != NONE {
+        if t.nodes[at].off { return false }
+        at = t.nodes[at].parent
+    }
+    true
+}
+
+/// The selector the studio edits a widget through: every identifier on its path, which outranks
+/// stock rules without `!important`, a feature ObjectivelyMVC doesn't have.
+pub fn Tree.selector(t: Tree, ix: u64) -> str {
+    let ids: Vec<u64> = []
+    let at = ix
+    while at != NONE {
+        if !t.nodes[at].id.is_empty() { ids.push(at) }
+        at = t.nodes[at].parent
+    }
+    let out = ""
+    for i in 0..ids.len() {
+        if i > 0 { out.push(" ") }
+        out.push("#${t.nodes[ids[ids.len() - 1 - i]].id}")
+    }
+    if t.nodes[ix].id.is_empty() {
+        if !out.is_empty() { out.push(" ") }
+        out.push(t.nodes[ix].class)
+        for c in t.nodes[ix].classes { out.push(".$c") }
+    }
+    out
+}

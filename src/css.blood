@@ -1,0 +1,312 @@
+/// The ObjectivelyMVC stylesheet subset: parsing, selector matching and deterministic output.
+namespace hud_studio
+
+@derive(Copy, Eq, Show)
+pub struct Rgba { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0, pub a: u8 = 0 }
+
+priv const HEX: str = "0123456789abcdef"
+
+priv fn push_hex(mut s: str, n: u8) {
+    let v = n.to_u64()
+    let hi = v / 16
+    let lo = v % 16
+    s.push(HEX[hi..hi + 1])
+    s.push(HEX[lo..lo + 1])
+}
+
+/// `#rrggbbaa`, the one colour form the studio writes.
+pub fn Rgba.hex(c: Rgba) -> str {
+    let s = "#"
+    push_hex(mut s, c.r)
+    push_hex(mut s, c.g)
+    push_hex(mut s, c.b)
+    push_hex(mut s, c.a)
+    s
+}
+
+/// `rrggbb`, the form Quetoo's colour cvars take.
+pub fn Rgba.cvar_hex(c: Rgba) -> str {
+    let s = ""
+    push_hex(mut s, c.r)
+    push_hex(mut s, c.g)
+    push_hex(mut s, c.b)
+    s
+}
+
+priv fn hex_digit(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u64()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u64() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u64() + 10) }
+    .None
+}
+
+/// Reads `rrggbb` or `rrggbbaa`, with or without `#`. Quetoo has no 3 or 4 digit form.
+pub fn parse_hex(text: str) -> Option<Rgba> {
+    let s = text.trim()
+    let from: u64 = if s.starts_with("#") { 1 } else { 0 }
+    let n = s.len() - from
+    if n != 6 && n != 8 { return .None }
+    let out: [u8; 4] = [0, 0, 0, 255]
+    for i in 0..n / 2 {
+        let .Some(hi) = hex_digit(s.byte(from + i * 2)) else { return .None }
+        let .Some(lo) = hex_digit(s.byte(from + i * 2 + 1)) else { return .None }
+        out[i] = (hi * 16 + lo).to_u8()
+    }
+    .Some(Rgba { r: out[0], g: out[1], b: out[2], a: out[3] })
+}
+
+@derive(Eq, Show)
+pub struct Decl { pub name: str, pub value: str }
+
+@derive(Eq, Show)
+pub struct Rule { pub selectors: Vec<str>, pub decls: Vec<Decl> }
+
+@derive(Eq, Show)
+pub struct Sheet { pub rules: Vec<Rule> = [] }
+
+/// A stylesheet and every syntax fault Quetoo would drop or misread without saying so.
+pub struct ParsedCss { pub sheet: Sheet, pub faults: Vec<str> }
+
+priv fn strip_comments(text: str, mut faults: Vec<str>) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open = text.find_from("/*", at) ?? text.len()
+        out.push(text[at..open])
+        if open == text.len() { break }
+        let close = text.find_from("*/", open + 2) ?? text.len()
+        if close == text.len() {
+            faults.push("A comment is never closed.")
+            break
+        }
+        out.push(" ")
+        at = close + 2
+    }
+    out
+}
+
+/// Collapses whitespace runs, so equal selectors compare equal.
+pub fn squash(text: str) -> str {
+    let out = ""
+    let gap = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+            gap = !out.is_empty()
+        } else {
+            if gap { out.push(" ") }
+            gap = false
+            // Continuation bytes travel with their lead byte.
+            if text.is_char_boundary(i) {
+                let end = i + 1
+                while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+                out.push(text[i..end])
+            }
+        }
+    }
+    out
+}
+
+/// Parses a stylesheet. A declaration without its `;` is reported and left out, as Quetoo does.
+pub fn parse_css(text: str) -> ParsedCss {
+    let faults: Vec<str> = []
+    let sheet = Sheet {}
+    let src = strip_comments(text, mut faults)
+    if src.contains("//") { faults.push("`//` comments are not supported. Use /* */.") }
+    let at: u64 = 0
+    while at < src.len() {
+        let open = src.find_from("{", at) ?? src.len()
+        let head = squash(src[at..open])
+        if open == src.len() {
+            if !head.is_empty() { faults.push("`$head` has no { block.") }
+            break
+        }
+        let close = src.find_from("}", open) ?? src.len()
+        if close == src.len() {
+            faults.push("The block of `$head` is never closed.")
+            break
+        }
+        let rule = Rule { selectors: [], decls: [] }
+        for part in head.split(",") {
+            let sel = squash(part)
+            if sel.is_empty() { faults.push("A rule has an empty selector.") } else { rule.selectors.push(sel) }
+        }
+        let body = src[open + 1..close]
+        let from: u64 = 0
+        while from < body.len() {
+            let end = body.find_from(";", from) ?? body.len()
+            let item = squash(body[from..end])
+            if !item.is_empty() {
+                if end == body.len() {
+                    faults.push("`$item` in `$head` needs a trailing ; or Quetoo drops it.")
+                } else {
+                    let colon = item.find(":") ?? item.len()
+                    if colon == item.len() || colon == 0 {
+                        faults.push("`$item` in `$head` is not a `name: value` pair.")
+                    } else {
+                        let name = squash(item[0..colon])
+                        let value = squash(item[colon + 1..item.len()])
+                        rule.decls.push(Decl { name, value })
+                    }
+                }
+            }
+            from = end + 1
+        }
+        sheet.rules.push(move rule)
+        at = close + 1
+    }
+    ParsedCss { sheet: move sheet, faults: move faults }
+}
+
+/// One rule per selector, later declarations over earlier ones. Quetoo sorts rules by weight with an
+/// unstable sort, so a selector written twice would win or lose by luck.
+pub fn Sheet.merged(sheet: Sheet) -> Sheet {
+    let out = Sheet {}
+    for r in sheet.rules {
+        for s in r.selectors { for d in r.decls { out.set(s, d.name, d.value) } }
+    }
+    out
+}
+
+/// Writes one declaration per line, each with its `;`. Neighbours that agree share a block.
+pub fn emit_css(sheet: Sheet, title: str) -> str {
+    let out = ""
+    if !title.is_empty() { out.push("/* $title */\n\n") }
+    for i in 0..sheet.rules.len() {
+        let rule = sheet.rules[i]
+        if rule.decls.is_empty() { continue }
+        out.push(std.text.join(rule.selectors, ",\n"))
+        if i + 1 < sheet.rules.len() && sheet.rules[i + 1].decls == rule.decls {
+            out.push(",\n")
+            continue
+        }
+        out.push(" {\n")
+        for d in rule.decls { out.push("  ${d.name}: ${d.value};\n") }
+        out.push("}\n\n")
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum SimpleKind { Any, Type, Class, Id, Pseudo }
+
+pub struct Simple { pub kind: SimpleKind, pub name: str }
+
+@derive(Copy, Eq, Show)
+pub enum Combinator { Descendant, Child, Sibling, Adjacent }
+
+/// One compound such as `.slot.selected`, and how it relates to the one before it.
+pub struct Compound { pub how: Combinator, pub parts: Vec<Simple> }
+
+pub struct Selector { pub seqs: Vec<Compound> }
+
+priv fn name_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '#' || c == '.' || c == ':' || c == '*' { break }
+        i += 1
+    }
+    i
+}
+
+priv fn parse_compound(word: str, how: Combinator) -> Option<Compound> {
+    let parts: Vec<Simple> = []
+    let i: u64 = 0
+    while i < word.len() {
+        let c = word.byte(i)
+        if c == '*' {
+            parts.push(Simple { kind: .Any, name: "*" })
+            i += 1
+            continue
+        }
+        let kind: SimpleKind = if c == '#' { .Id } else if c == '.' { .Class } else if c == ':' { .Pseudo } else { .Type }
+        let from = if kind == .Type { i } else { i + 1 }
+        let end = name_end(word, from)
+        if end == from { return .None }
+        parts.push(Simple { kind, name: word[from..end].clone() })
+        i = end
+    }
+    if parts.is_empty() { return .None }
+    .Some(Compound { how, parts: move parts })
+}
+
+/// Parses one selector (no commas), or `.None` when it is malformed.
+pub fn parse_selector(text: str) -> Option<Selector> {
+    let spaced = text.replace(">", " > ").replace("~", " ~ ").replace("+", " + ")
+    let seqs: Vec<Compound> = []
+    let how: Combinator = .Descendant
+    let dangling = false
+    for word in squash(spaced).split(" ") {
+        if word == ">" || word == "~" || word == "+" {
+            if dangling || seqs.is_empty() { return .None }
+            how = if word == ">" { .Child } else if word == "~" { .Sibling } else { .Adjacent }
+            dangling = true
+            continue
+        }
+        let .Some(c) = parse_compound(word, how) else { return .None }
+        seqs.push(move c)
+        how = .Descendant
+        dangling = false
+    }
+    if dangling || seqs.is_empty() { return .None }
+    .Some(Selector { seqs: move seqs })
+}
+
+/// The index of the rule whose only selector is `selector`, preferring the last one.
+priv fn rule_index(sheet: Sheet, selector: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..sheet.rules.len() {
+        let r = sheet.rules[i]
+        if r.selectors.len() == 1 && r.selectors[0] == selector { found = .Some(i) }
+    }
+    found
+}
+
+/// The longhands a shorthand expands to.
+priv fn longhands(name: str) -> Vec<str> {
+    match name {
+        "padding" => ["padding-top", "padding-right", "padding-bottom", "padding-left"]
+        "corner-cut" => [
+            "corner-cut-top-left", "corner-cut-top-right", "corner-cut-bottom-right", "corner-cut-bottom-left",
+        ]
+        "min-size" => ["min-width", "min-height"]
+        "max-size" => ["max-width", "max-height"]
+        _ => []
+    }
+}
+
+/// Sets one property on `selector`'s own rule, adding the rule at the end when it is new.
+pub fn Sheet.set(mut sheet: Sheet, selector: str, name: str, value: str) {
+    let at = match rule_index(sheet, selector) {
+        .Some(i) => i
+        .None => {
+            sheet.rules.push(Rule { selectors: [selector.clone()], decls: [] })
+            sheet.rules.len() - 1
+        }
+    }
+    let covered = longhands(name)
+    let kept: Vec<Decl> = []
+    let placed = false
+    for d in sheet.rules[at].decls {
+        if covered.contains(d.name) { continue }
+        if d.name == name {
+            if !placed { kept.push(Decl { name: name.clone(), value: value.clone() }) }
+            placed = true
+        } else {
+            kept.push(d.clone())
+        }
+    }
+    if !placed { kept.push(Decl { name: name.clone(), value: value.clone() }) }
+    sheet.rules[at].decls = move kept
+}
+
+/// The value `selector`'s own rule gives `name`.
+pub fn Sheet.own(sheet: Sheet, selector: str, name: str) -> Option<str> {
+    let .Some(at) = rule_index(sheet, selector) else { return .None }
+    let found: Option<str> = .None
+    for d in sheet.rules[at].decls {
+        if d.name == name { found = .Some(d.value.clone()) }
+    }
+    found
+}

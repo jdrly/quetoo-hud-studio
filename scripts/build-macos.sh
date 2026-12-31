@@ -66,6 +66,8 @@ flags=()
 (( dev )) && flags=(--dev)
 (cd "$ROOT" && "$BLOOD" build hud_studio.main $flags -o "$stage/Contents/MacOS/$EXECUTABLE")
 
+cp -R "$ROOT/assets/fonts" "$stage/Contents/Resources/fonts"
+
 plist="$stage/Contents/Info.plist"
 plutil -create xml1 "$plist"
 put() { plutil -insert "$1" "$2" "$3" "$plist"; }

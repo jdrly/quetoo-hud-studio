@@ -1,0 +1,244 @@
+/// The window: toolbar, widget or shape list, stage, inspector and dialogs.
+namespace hud_studio
+
+priv const BAR_H: f32 = 56.0
+/// Room for the close, minimise and zoom buttons, which macOS draws over the toolbar.
+priv const LIGHTS_W: f32 = 88.0
+priv const LIST_W: f32 = 208.0
+priv const DOCK_H: f32 = 52.0
+priv const MARGIN: f32 = 16.0
+/// The smallest window the panels and a useful stage fit in.
+pub const MIN_W: f32 = 1280.0
+pub const MIN_H: f32 = 680.0
+
+/// The stage size for a window, which the app loop also needs to draw crosshairs sharply.
+pub fn stage_size(w: f32, h: f32) -> ui.Size {
+    preview_size(w - LIST_W - PANEL_W - MARGIN * 2.0, h - BAR_H - DOCK_H - MARGIN * 2.0)
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let base = v.style(ui.Style { bg: .Some(t.bg) })
+    let panel = v.style(ui.Style { bg: .Some(t.surface) })
+    let size = stage_size(v.width(), v.height())
+    let cmd = ui.Mods { cmd: true }
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
+        v.key(.Char { ch: 'z' }, cmd, .Undo)
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+        v.key(.Char { ch: 's' }, cmd, .Install)
+        v.key(.Char { ch: '1' }, cmd, .Show(.Hud))
+        v.key(.Char { ch: '2' }, cmd, .Show(.Crosshair))
+        v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("bar", ui.Box { h: .Fixed { pt: BAR_H }, align: .Center, gap: 12.0, pad: ui.Insets { left: LIGHTS_W, top: 0.0, right: MARGIN, bottom: 0.0 }, style: panel }) { mut v => toolbar(mut v, s) }
+            v.row("body", ui.Box { h: .Fill }) { mut v =>
+                v.scroll("list", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fill, pad: ui.Insets.xy(8.0, 12.0), gap: 2.0, style: panel }) { mut v =>
+                    if s.mode == .Hud { widget_list(mut v, s) } else { shape_list(mut v, s) }
+                }
+                v.col("stage", ui.Box { h: .Fill }) { mut v =>
+                    v.col("area", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        if s.mode == .Hud { hud_preview(mut v, s, size) } else { crosshair_preview(mut v, s, size) }
+                    }
+                    v.row("dock", ui.Box { h: .Fixed { pt: DOCK_H }, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v => dock(mut v, s) }
+                }
+                // Each entry scrolls from its own top.
+                v.scroll(if s.mode == .Hud { "inspect-${s.element.title()}" } else { "inspect-cross" }, ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fill, pad: ui.Insets.all(16.0), gap: 20.0, style: panel }) { mut v =>
+                    if s.mode == .Hud { hud_inspector(mut v, s) } else { crosshair_inspector(mut v, s) }
+                }
+            }
+        }
+        dialogs(mut v, s)
+    }
+}
+
+/// The starting points: presets first, then installed packs.
+priv fn source_names(s: State) -> Vec<str> {
+    let out: Vec<str> = ["Quetoo Default", "Quetoo Chrome", "Competitive Compact"]
+    for p in s.packs { out.push(p.clone()) }
+    out
+}
+
+priv fn source_message(s: State, i: u64) -> Msg {
+    match i {
+        0 => .Start(.Default)
+        1 => .Start(.Chrome)
+        2 => .Start(.Competitive)
+        _ => .OpenPack(s.packs[i - 3].clone())
+    }
+}
+
+priv fn toolbar(mut v: ui.View<Msg>, s: State) {
+    let quiet = quiet_style(mut v)
+    ui.kit.segments(mut v, "mode", ["HUD", "Crosshair"], if s.mode == .Hud { 0 } else { 1 }, 192.0, .Dark) { i => .Show(if i == 0 { .Hud } else { .Crosshair }) }
+    let plain = ui.kit.ButtonStyle { kind: .Ghost }
+    ui.kit.button(mut v, "undo", "Undo", ui.kit.ButtonStyle { disabled: s.undo.is_empty(), ..plain }, .Dark, .Undo)
+    ui.kit.button(mut v, "redo", "Redo", ui.kit.ButtonStyle { disabled: s.redo.is_empty(), ..plain }, .Dark, .Redo)
+    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+    if s.mode == .Hud {
+        v.text("from", "Open", quiet)
+        let names = source_names(s)
+        let now: Option<u64> = .None
+        for i in 0..names.len() { if names[i] == s.source { now = .Some(i) } }
+        v.col("source", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
+            ui.kit.select(mut v, "pick", s.source, names, now, s.menu == .Source, .Dark, .Open(.Source)) { i => source_message(s, i) }
+        }
+        let why = bad_name(s.name)
+        v.text("as", "Name", quiet)
+        let st = field_look(mut v, why is .Some(_))
+        v.field("name", "HUD name", s.name, ui.FieldSpec { w: .Fixed { pt: 160.0 }, style: st }) { move text => .Name(move text) }
+        if why is .Some(_) { warning(mut v, "why", if s.name.is_empty() { "Enter a name" } else { "Name taken" }) }
+        ui.kit.button(mut v, "install", "Install to Quetoo", ui.kit.ButtonStyle { kind: .Primary, disabled: why is .Some(_) }, .Dark, .Install)
+    } else {
+        slot_controls(mut v, s)
+    }
+}
+
+/// What installing into the typed slot would do, in a few words.
+pub fn slot_note(s: State) -> (str, bool) {
+    let .Some(n) = parse_slot(s.slot) else { return ("Use 1 to 100", false) }
+    match s.slots.state(n) {
+        .Free => ("Free", true)
+        .Stock => ("Replaces a stock crosshair", true)
+        .Svg => (if n == s.own_slot { "Yours" } else { "In use" }, true)
+        .Png => ("Holds a PNG, pick another", false)
+    }
+}
+
+priv fn slot_controls(mut v: ui.View<Msg>, s: State) {
+    let quiet = quiet_style(mut v)
+    let (text, ok) = slot_note(s)
+    v.text("label", "Slot", quiet)
+    let st = field_look(mut v, !ok)
+    v.field("slot", "Crosshair slot, 1 to 100", s.slot, ui.FieldSpec { w: .Fixed { pt: 56.0 }, style: st }) { move t => .Slot(move t) }
+    if ok { v.text("state", text, quiet) } else { warning(mut v, "state", text) }
+    let used = parse_slot(s.slot) is .Some(n) && s.slots.state(n) == .Svg
+    ui.kit.button(mut v, "open", "Open", ui.kit.ButtonStyle { disabled: !used }, .Dark, .OpenSlot)
+    ui.kit.button(mut v, "install", "Install to Quetoo", ui.kit.ButtonStyle { kind: .Primary, disabled: !ok }, .Dark, .Install)
+}
+
+priv fn row_look(mut v: ui.View<Msg>, on: bool, dim: bool, inset: f32, height: f32) -> ui.StyleId {
+    let t = ui.Theme.dark()
+    v.style(ui.Style {
+        font: ui.Font.sized(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+        color: .Some(if dim { t.subtle } else if on { t.text } else { t.muted }),
+        bg: .Some(if on { t.border } else { ui.Color.clear() }), hover_bg: .Some(t.border), radius: 6.0,
+        // One 16 point line, centred.
+        pad: ui.Insets { left: inset, top: (height - 16.0) * 0.5, right: 8.0, bottom: 0.0 },
+    })
+}
+
+priv fn widget_list(mut v: ui.View<Msg>, s: State) {
+    for i in 0..ELEMENTS.len() {
+        let e = ELEMENTS[i]
+        let shown = s.work.doc.shows(e)
+        let st = row_look(mut v, s.element == e, !shown, if e.nested() { 24.0 } else { 10.0 }, 30.0)
+        v.row_ix(i, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0 }) { mut v =>
+            v.button_box("pick", e.title(), .Fill, .Fill, st, .Pick(e))
+            if s.element == e { v.describe(ui.SELECTED, "") }
+            if e.optional() {
+                let name = if shown { "Hide ${e.title()}" } else { "Show ${e.title()}" }
+                ui.kit.icon_button(mut v, "eye", name, if shown { "eye" } else { "eye.slash" }, .Sm, .Ghost, .Dark, .Toggle(e))
+            }
+        }
+    }
+}
+
+priv fn shape_list(mut v: ui.View<Msg>, s: State) {
+    for i in 0..SHAPES.len() {
+        let on = s.work.cross.shape == SHAPES[i]
+        let st = row_look(mut v, on, false, 52.0, 48.0)
+        v.stack_at("shape", i, ui.Box { h: .Fixed { pt: 48.0 } }) { mut v =>
+            v.button_box("pick", SHAPES[i].title(), .Fill, .Fill, st, .PickShape(SHAPES[i]))
+            if on { v.describe(ui.SELECTED, "") }
+            if i < s.pictures.shapes.len() {
+                v.row("art", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.image("i", ui.Size { w: 32.0, h: 32.0 }, s.pictures.shapes[i])
+                }
+            }
+        }
+    }
+}
+
+priv fn dock(mut v: ui.View<Msg>, s: State) {
+    let back: u64 = 0
+    for i in 0..4u64 { if BACKDROPS[i] == s.backdrop { back = i } }
+    ui.kit.segments(mut v, "back", ["Dark", "Arena", "Bright", "Enemy"], back, 232.0, .Dark) { i => .SetBackdrop(BACKDROPS[i]) }
+    if s.mode == .Crosshair {
+        ui.kit.segments(mut v, "zoom", ["1x", "4x", "10x"], s.zoom, 156.0, .Dark) { i => .Zoom(i) }
+        return
+    }
+    let scenes: [Scene; 4] = [.Everything, .LowVitals, .Spawn, .TeamGame]
+    let at: u64 = 0
+    for i in 0..4u64 { if scenes[i] == s.scene { at = i } }
+    ui.kit.segments(mut v, "scene", ["All", "Low", "Spawn", "Teams"], at, 212.0, .Dark) { i => .SetScene(scenes[i]) }
+    ui.kit.segments(mut v, "screen", ["720p", "900p", "1080p", "1440p"], s.screen, 232.0, .Dark) { i => .SetScreen(i) }
+}
+
+priv fn dialogs(mut v: ui.View<Msg>, s: State) {
+    let quiet = quiet_style(mut v)
+    let go = ui.kit.ButtonStyle { kind: .Primary }
+    let no = ui.kit.ButtonStyle {}
+    match s.dialog {
+        .None => {}
+        .Installed { title, path, command } => ui.kit.dialog(mut v, "dialog", true, title, .Dark, .Close) { mut v =>
+            v.text("say", "Paste this into the Quetoo console to load it:", quiet)
+            command_box(mut v, "cmd", command, s.copied, .Primary)
+            note(mut v, "path", path)
+            v.row("end", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                ui.kit.button(mut v, "show", "Show in Finder", no, .Dark, .Reveal(path.clone()))
+                ui.kit.button(mut v, "done", "Done", no, .Dark, .Close)
+            }
+        }
+        .ReplacePack => ui.kit.dialog(mut v, "dialog", true, "Replace ${s.name}?", .Dark, .Close) { mut v =>
+            v.text("say", "A HUD with this name is already installed. Its files are kept as hud.json.bak and hud.css.bak.", quiet)
+            confirm_row(mut v, "Replace HUD")
+        }
+        .ReplaceCrosshair => ui.kit.dialog(mut v, "dialog", true, "Replace crosshair ${s.slot}?", .Dark, .Close) { mut v =>
+            v.text("say", "This slot already has a crosshair. A file it replaces is kept in hud-studio-backup.", quiet)
+            confirm_row(mut v, "Replace Crosshair")
+        }
+        .Problems { lines } => ui.kit.dialog(mut v, "dialog", true, "Not installed", .Dark, .Close) { mut v =>
+            v.text("say", "Quetoo can't load this HUD yet:", quiet)
+            v.scroll("lines", ui.Box { h: .Fixed { pt: 220.0 }, gap: 8.0 }) { mut v =>
+                for i in 0..lines.len() { v.item(i, lines[i], ui.Font.sized(12.0, ui.FACE_REGULAR)) }
+            }
+            v.row("end", ui.Box { h: .Hug, justify: .End }) { mut v => ui.kit.button(mut v, "done", "Close", go, .Dark, .Close) }
+        }
+        .Failed { reason } => ui.kit.dialog(mut v, "dialog", true, "That didn't work", .Dark, .Close) { mut v =>
+            v.text("say", reason, quiet)
+            v.row("end", ui.Box { h: .Hug, justify: .End }) { mut v => ui.kit.button(mut v, "done", "Close", go, .Dark, .Close) }
+        }
+        .Fonts => ui.kit.dialog(mut v, "dialog", true, "Replace a Game Font", .Dark, .Close) { mut v => font_dialog(mut v, s) }
+    }
+}
+
+priv fn confirm_row(mut v: ui.View<Msg>, yes: str) {
+    v.row("end", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        ui.kit.button(mut v, "no", "Cancel", ui.kit.ButtonStyle {}, .Dark, .Close)
+        ui.kit.button(mut v, "yes", yes, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Confirm)
+    }
+}
+
+priv fn font_dialog(mut v: ui.View<Msg>, s: State) {
+    let quiet = quiet_style(mut v)
+    let strong = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(ui.Theme.dark().text) })
+    v.text("say", "This changes the font everywhere in Quetoo, menus included. Restart Quetoo to see it.", quiet)
+    for i in 0..3u64 {
+        v.row_ix(i, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            v.col("names", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("slot", FAMILIES[FONT_FILES[i].1], strong)
+                match s.overrides[i] {
+                    .Some(name) => note(mut v, "now", "Replaced by $name")
+                    .None => note(mut v, "now", "Quetoo's own")
+                }
+            }
+            if s.overrides[i] is .Some(_) {
+                ui.kit.button(mut v, "undo", "Restore", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .RestoreFont(i))
+            }
+            ui.kit.button(mut v, "pick", "Choose…", ui.kit.ButtonStyle { size: .Sm }, .Dark, .ChooseFont(i))
+        }
+    }
+    v.row("end", ui.Box { h: .Hug, justify: .End }) { mut v =>
+        ui.kit.button(mut v, "done", "Done", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Close)
+    }
+}

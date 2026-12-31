@@ -1,0 +1,363 @@
+/// What the window shows and every way it changes. `on` is pure: work for the outside world is queued
+/// as an `Effect`, which the app loop carries out.
+namespace hud_studio
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Hud, Crosshair }
+
+/// Work only the app loop can do, because it needs the disk, the clipboard or a system dialog.
+@derive(Eq, Show)
+pub enum Effect {
+    Rescan
+    InstallHud { overwrite: bool }
+    InstallCrosshair { overwrite: bool }
+    OpenPack { name: str }
+    OpenSlot
+    Copy { text: str }
+    Reveal { path: str }
+    ChooseFont { slot: u64 }
+    RestoreFont { slot: u64 }
+}
+
+@derive(Eq, Show)
+pub enum Dialog {
+    None
+    Installed { title: str, path: str, command: str }
+    ReplacePack
+    ReplaceCrosshair
+    Problems { lines: Vec<str> }
+    Failed { reason: str }
+    Fonts
+}
+
+/// Which menu is open.
+@derive(Copy, Eq, Show)
+pub enum Menu { None, Source, Family, Screen }
+
+pub enum Msg {
+    Show(Mode)
+    Start(Preset)
+    OpenPack(str)
+    Name(str)
+    Pick(Element)
+    PickPart(u64)
+    Toggle(Element)
+    Set { name: str, value: str }
+    /// Text typed into a colour field: a property name, or `tint`.
+    Hex { name: str, text: str }
+    Radius(i64)
+    Cut(Edges)
+    IconSize(i64)
+    Caption(str)
+    Split(bool)
+    EditColor(str)
+    SetBackdrop(Backdrop)
+    SetScene(Scene)
+    SetScreen(u64)
+    PickShape(Shape)
+    SetDim { dim: Dim, value: f32 }
+    Tint(Rgba)
+    Slot(str)
+    Zoom(u64)
+    Open(Menu)
+    Undo
+    Redo
+    Install
+    Confirm
+    Close
+    Copy(str)
+    Reveal(str)
+    OpenSlot
+    Fonts
+    ChooseFont(u64)
+    RestoreFont(u64)
+}
+
+/// The two documents, which share one undo history.
+@derive(Eq)
+pub struct Work { pub doc: Doc, pub cross: Crosshair }
+
+/// Uploaded pictures. All are empty in tests and until the window opens.
+pub struct Pictures {
+    pub backdrops: Vec<ui.ImageId> = []
+    pub icons: Vec<ui.ImageId> = []
+    pub shapes: Vec<ui.ImageId> = []
+    pub big: ui.ImageId = ui.ImageId.none()
+    pub real: ui.ImageId = ui.ImageId.none()
+    pub inset: ui.ImageId = ui.ImageId.none()
+}
+
+pub const SCREENS: [(i64, i64); 4] = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)]
+
+pub const ZOOMS: [f32; 3] = [1.0, 4.0, 10.0]
+
+pub struct State {
+    pub mode: Mode = .Hud
+    pub work: Work
+    pub name: str = "my-hud"
+    /// The installed pack being edited: installing over it needs no confirmation.
+    pub opened: str = ""
+    pub source: str = "Quetoo Default"
+    pub element: Element = .Vitals
+    pub part: u64 = 0
+    pub split: bool = false
+    pub color_open: str = ""
+    /// The colour field being typed in, and its text so far.
+    pub hex_key: str = ""
+    pub hex_text: str = ""
+    pub backdrop: Backdrop = .Arena
+    pub scene: Scene = .Everything
+    pub screen: u64 = 2
+    pub tint: Rgba = WHITE
+    pub slot: str = "7"
+    /// The slot this session already wrote, or opened.
+    pub own_slot: u64 = 0
+    pub zoom: u64 = 2
+    pub menu: Menu = .None
+    pub dialog: Dialog = .None
+    pub copied: bool = false
+    pub packs: Vec<str> = []
+    pub slots: Slots = Slots {}
+    pub overrides: Vec<Option<str>> = [.None, .None, .None]
+    pub fonts: Vec<FontInfo>
+    pub stage: Stage = Stage {}
+    pub effects: Vec<Effect> = []
+    pub undo: Vec<Work> = []
+    pub redo: Vec<Work> = []
+    /// What the last edit touched, so dragging a slider is one undo step.
+    pub last_edit: str = ""
+    pub pictures: Pictures = Pictures {}
+}
+
+pub fn State.new() -> State {
+    let fonts: Vec<FontInfo> = []
+    for _ in 0..5u64 { fonts.push(FontInfo.fallback()) }
+    let s = State { work: Work { doc: Preset.Default.doc(), cross: Crosshair {} }, fonts: move fonts }
+    s.refresh()
+    s
+}
+
+pub fn State.parts(s: State) -> Vec<Part> { s.work.doc.parts(s.element) }
+
+/// The part the inspector shows.
+pub fn State.current(s: State) -> Option<Part> {
+    let parts = s.parts()
+    if parts.is_empty() { return .None }
+    .Some(parts[std.num.min<u64>(s.part, parts.len() - 1)].clone())
+}
+
+/// Lays the HUD out again after anything it depends on changed.
+pub fn State.refresh(mut s: State) {
+    let (w, h) = SCREENS[s.screen]
+    s.stage = arrange(s.work.doc.tree, s.work.doc.sheet, s.fonts, s.scene, w, h)
+}
+
+/// The resolved properties of a part, or what its own rule says for parts that span widgets.
+pub fn State.look(s: State, p: Part) -> Look {
+    if s.element != .AllText && s.stage.first(p.selector) is .Some(ix) { return s.stage.nodes[ix].look }
+    let k = Look {}
+    for r in s.work.doc.sheet.rules {
+        if r.selectors.contains(p.selector) || r.selectors.contains("#hud Text") {
+            for d in r.decls { k.apply(d.name, d.value) }
+        }
+    }
+    k
+}
+
+priv const HISTORY: u64 = 100
+
+/// Remembers the documents before an edit. Repeating the same edit extends the last step.
+priv fn State.mark(mut s: State, edit: str) {
+    if !edit.is_empty() && edit == s.last_edit { return }
+    s.last_edit = edit.clone()
+    s.undo.push(s.work.clone())
+    if s.undo.len() > HISTORY { s.undo = s.undo.slice(1, s.undo.len()) }
+    s.redo = []
+}
+
+priv fn State.load(mut s: State, move doc: Doc, source: str) {
+    s.mark("")
+    s.work.doc = move doc
+    s.source = source.clone()
+    s.part = 0
+    s.menu = .None
+    s.color_open = ""
+}
+
+/// Fills in a document the loop read from disk.
+pub fn State.opened_pack(mut s: State, name: str, move doc: Doc) {
+    s.load(move doc, name)
+    s.name = name.clone()
+    // Quetoo's own names can be opened as a starting point, and saved under another.
+    s.opened = name.clone()
+    s.refresh()
+}
+
+priv fn State.set_part(mut s: State, name: str, value: str) {
+    let .Some(p) = s.current() else { return }
+    s.mark("${p.selector} $name")
+    s.work.doc.set(p.selector, name, value)
+}
+
+priv fn State.swap_history(mut s: State, back: bool) {
+    let taken = if back { try s.undo.pop() } else { try s.redo.pop() }
+    let .Ok(w) = taken else { return }
+    let now = s.work.clone()
+    if back { s.redo.push(move now) } else { s.undo.push(move now) }
+    s.work = move w
+    s.last_edit = ""
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let _ = cmds
+    if !(msg is .Hex { .. }) { s.hex_key = "" }
+    match msg {
+        .Show(m) => {
+            s.mode = m
+            s.menu = .None
+            s.color_open = ""
+        }
+        .Start(p) => {
+            s.load(p.doc(), p.title())
+            s.name = p.slug()
+            s.opened = ""
+        }
+        .OpenPack(name) => {
+            s.menu = .None
+            s.effects.push(.OpenPack { name: name.clone() })
+        }
+        .Name(text) => s.name = slug_of(text)
+        .Pick(e) => {
+            s.element = e
+            s.part = 0
+            s.color_open = ""
+            s.menu = .None
+            s.split = false
+            s.last_edit = ""
+        }
+        .PickPart(i) => {
+            s.part = i
+            s.color_open = ""
+            s.menu = .None
+            s.split = false
+        }
+        .Toggle(e) => {
+            s.mark("")
+            s.work.doc.show(e, !s.work.doc.shows(e))
+        }
+        .Set { name, value } => {
+            s.set_part(name, value)
+            if name == "font-family" { s.menu = .None }
+        }
+        .Hex { name, text } => {
+            s.hex_key = name.clone()
+            s.hex_text = text.clone()
+            if parse_hex(text) is .Some(c) {
+                if name == "tint" { s.tint = c } else { s.set_part(name, c.hex()) }
+            }
+        }
+        .Radius(n) => {
+            if s.current() is .Some(p) {
+                s.mark("${p.selector} radius")
+                s.work.doc.set_radius(p.selector, n)
+            }
+        }
+        .Cut(e) => {
+            if s.current() is .Some(p) {
+                s.mark("${p.selector} cut")
+                s.work.doc.set_cut(p.selector, e)
+            }
+        }
+        .IconSize(n) => {
+            if s.current() is .Some(p) {
+                s.mark("${p.selector} size")
+                s.work.doc.set(p.selector, "width", std.text.show(n))
+                s.work.doc.set(p.selector, "height", std.text.show(n))
+            }
+        }
+        .Caption(text) => {
+            s.mark("caption ${s.element.title()}")
+            for m in s.work.doc.members(s.element) {
+                s.work.doc.tree.nodes[m].set_inlet("caption", if text.is_empty() { "" } else { json_text(text) })
+            }
+        }
+        .Split(yes) => {
+            s.split = yes
+            if !yes && s.current() is .Some(p) {
+                let k = s.look(p)
+                if k.pad != (Edges { a: k.pad.a, b: k.pad.a, c: k.pad.a, d: k.pad.a }) {
+                    s.set_part("padding", std.text.show(k.pad.a))
+                }
+            }
+        }
+        .EditColor(name) => s.color_open = if s.color_open == name { "" } else { name.clone() }
+        .SetBackdrop(b) => s.backdrop = b
+        .SetScene(c) => s.scene = c
+        .SetScreen(i) => {
+            s.screen = std.num.min<u64>(i, 3)
+            s.menu = .None
+        }
+        .PickShape(shape) => {
+            if shape != s.work.cross.shape {
+                s.mark("")
+                let next = shape.start()
+                // The outline is a visibility choice, so it survives trying other shapes.
+                next.outline = s.work.cross.outline
+                s.work.cross = next
+            }
+        }
+        .SetDim { dim, value } => {
+            s.mark("dim ${dim.title(s.work.cross.shape)}")
+            s.work.cross.set(dim, value)
+        }
+        .Tint(c) => s.tint = c
+        .Slot(text) => {
+            let digits = ""
+            for i in 0..text.len() {
+                let c = text.byte(i)
+                if c >= '0' && c <= '9' && digits.len() < 3 { digits.push(text[i..i + 1]) }
+            }
+            s.slot = move digits
+        }
+        .Zoom(i) => s.zoom = std.num.min<u64>(i, 2)
+        .Open(m) => s.menu = if s.menu == m { .None } else { m }
+        .Undo => s.swap_history(true)
+        .Redo => s.swap_history(false)
+        .Install => {
+            if s.dialog == .None {
+                if s.mode == .Hud {
+                    if bad_name(s.name) is .None { s.effects.push(.InstallHud { overwrite: false }) }
+                } else if parse_slot(s.slot) is .Some(_) {
+                    s.effects.push(.InstallCrosshair { overwrite: false })
+                }
+            }
+        }
+        .Confirm => {
+            if s.dialog == .ReplacePack { s.effects.push(.InstallHud { overwrite: true }) }
+            if s.dialog == .ReplaceCrosshair { s.effects.push(.InstallCrosshair { overwrite: true }) }
+            s.dialog = .None
+        }
+        .Close => {
+            s.dialog = .None
+            s.menu = .None
+            s.copied = false
+        }
+        .Copy(text) => {
+            s.effects.push(.Copy { text: text.clone() })
+            s.copied = true
+        }
+        .Reveal(path) => s.effects.push(.Reveal { path: path.clone() })
+        .OpenSlot => s.effects.push(.OpenSlot)
+        .Fonts => s.dialog = .Fonts
+        .ChooseFont(i) => s.effects.push(.ChooseFont { slot: i })
+        .RestoreFont(i) => s.effects.push(.RestoreFont { slot: i })
+    }
+    s.refresh()
+}
+
+/// Loads a crosshair design read from a slot.
+pub fn State.open_design(mut s: State, slot: u64, c: Crosshair) {
+    s.mark("")
+    s.work.cross = c
+    s.own_slot = slot
+}

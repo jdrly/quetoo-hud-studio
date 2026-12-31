@@ -246,6 +246,10 @@ All findings below are verified against `Style.c`, `Stylesheet.c`, `Selector.c`,
   4. Active view stylesheets in attachment order (`hud.css`, `scoreboard.css`, `intermission.css`)
   5. Inline `view->style` (from JSON `"style": { ... }` or C runtime calls like `setVisibility` / `addColorAttribute`) - always wins over every stylesheet rule.
 
+- **Equal weights have no order.** `Selector::compareTo` answers "same" for equal specificity and `Array::sort` uses `qsort_r`,
+  which isn't stable. When two rules of equal weight set one property on one view, either can win. Specificity also only counts
+  inside one stylesheet: a later stylesheet always beats an earlier one.
+
 ### 3.3 Complete Supported Property Reference
 
 #### `View` Properties (All Widgets)

@@ -1,0 +1,434 @@
+/// The HUD model, cascade, layout, crosshairs, validator and installer, with no window.
+namespace hud_studio
+
+priv fn fallback_fonts() -> Vec<FontInfo> {
+    let out: Vec<FontInfo> = []
+    for _ in 0..5u64 { out.push(FontInfo.fallback()) }
+    out
+}
+
+priv fn files_of(json: str, css: str) -> Vec<PackFile> {
+    [PackFile { name: "hud.json", text: json.clone() }, PackFile { name: "hud.css", text: css.clone() }]
+}
+
+priv const GOOD_JSON: str = "{\"identifier\": \"hud\", \"subviews\": [{\"identifier\": \"layout\"}]}"
+
+/// Whether the validator reports an error containing `needle` for one stylesheet.
+priv fn css_error(css: str, needle: str) -> bool {
+    for i in check_css(css) { if i.level == .Error && i.text.contains(needle) { return true } }
+    false
+}
+
+priv fn json_error(json: str, needle: str) -> bool {
+    for i in check_json(json) { if i.level == .Error && i.text.contains(needle) { return true } }
+    false
+}
+
+test "every preset passes the validator with nothing to report" {
+    for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
+        let issues = check_pack("my-hud", pack_files("my-hud", p.doc()))
+        for i in issues { dbg(i.text.clone()) }
+        assert issues.is_empty()
+    }
+}
+
+test "a pack survives being written and read back" {
+    for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
+        let d = p.doc()
+        let files = pack_files("x", d)
+        let back = read_pack(files[0].text, files[1].text)?
+        assert back == d
+        assert !files[1].text.contains("px")
+    }
+}
+
+test "a bad stylesheet is refused for the reason Quetoo would fail on" {
+    assert css_error("#hud Text { font-size: 24 }", "trailing ;")
+    assert css_error("#hud Text { font-size: 24px; }", "unit")
+    assert css_error("#hud #a { width: 50%; }", "unit")
+    assert css_error("#hud #a { padding: 1.5em; }", "unit")
+    assert css_error("#hud #a { padding: 1 2; }", "one number or four")
+    assert css_error("#hud #a { padding: 1 2 3; }", "one number or four")
+    assert css_error("#hud #a { corner-cut: 4 4; }", "one number or four")
+    assert css_error("Text { font-size: 20; }", "must start with #hud")
+    assert css_error("#hud Text, StackView { spacing: 2; }", "must start with #hud")
+    assert css_error("#hud Text { font-family: Helvetica; }", "doesn't register")
+    assert css_error("#hud Text { font-family: M plus u; }", "doesn't register")
+    assert css_error("#hud Text { color: #fff; }", "6 or 8 hex digits")
+    assert css_error("#hud Text { color: blurple; }", "not a colour")
+    assert css_error("#hud Text { font-weight: 700; }", "does not exist")
+    assert css_error("#hud #a { display: flex; }", "does not exist")
+    assert css_error("#hud #a { border-radius: 4; corner-cut: 8; }", "can't be combined")
+    assert css_error("#hud #a { alignment: centre; }", "not an alignment")
+    assert css_error("#hud #a { spacing: 4; } // note", "comments")
+    assert css_error("#hud #a { spacing: 4; ", "never closed")
+    assert css_error("/* open", "never closed")
+    assert css_error("#hud > { spacing: 4; }", "not a selector")
+}
+
+test "a good stylesheet raises nothing" {
+    let css = """
+    /* note */
+    #hud #a, #hud.paused .b > Text:first-child { autoresizing-mask: contain | width; alignment: top-left; }
+    #hud #a { padding: 4; corner-cut: 0 8 0 0; border-radius: 0; background-color: #08151ab8; color: 255 0 0 128; }
+    #hud #a { border-color: GhostWhite; min-size: 10 20; background-gradient-angle: -90; }
+    NotifyView { left: 32; top: 32; alignment: none; }
+    ChatView TextView.team { border-color: #ffd75c; }
+    """
+    let issues = check_css(css)
+    for i in issues { dbg(i.text.clone()) }
+    assert issues.is_empty()
+}
+
+/// A pack whose layout holds one widget of `class`.
+priv fn with(class: str) -> str {
+    GOOD_JSON.replace("{\"identifier\": \"layout\"}", "{\"identifier\": \"layout\", \"subviews\": [{\"class\": \"$class\"}]}")
+}
+
+test "a bad widget tree is refused" {
+    assert check_json(GOOD_JSON).is_empty()
+    assert json_error("{", "not valid JSON")
+    assert json_error("[]", "JSON object")
+    assert json_error("{\"identifier\": \"x\", \"subviews\": [{\"identifier\": \"layout\"}]}", "identifier `hud`")
+    assert json_error("{\"identifier\": \"hud\"}", "identifier `layout`")
+    assert json_error(with("TechView"), "another game mode")
+    assert json_error(with("RaceRunView"), "another game mode")
+    assert json_error(with("ScoreboardView"), "created by Quetoo itself")
+    assert json_error(with("StatVeiw"), "not a Quetoo widget")
+    assert check_json(with("StatView")).is_empty()
+    let stat = "{\"identifier\": \"hud\", \"subviews\": [{\"identifier\": \"layout\", \"subviews\": [{\"class\": \"StatView\", \"stat\": \"mana\"}]}]}"
+    assert json_error(stat, "unknown `stat`")
+    let style = "{\"identifier\": \"hud\", \"subviews\": [{\"identifier\": \"layout\", \"style\": {\"width\": \"10px\"}}]}"
+    assert json_error(style, "unit")
+}
+
+test "shared widget templates and stock names are out of reach" {
+    let css = "#hud { autoresizing-mask: fill; }"
+    let files = files_of(GOOD_JSON, css)
+    assert !has_errors(check_pack("ok", files))
+    files.push(PackFile { name: "../StatView.json", text: "{}" })
+    assert has_errors(check_pack("ok", files))
+    for name in ["", "default", "chrome", "aces", "../x", "a/b", "A", "a b", "a;quit", "-a", ".", "é"] {
+        assert has_errors(check_pack(name, files_of(GOOD_JSON, css)))
+    }
+    assert bad_name("jan_1v1-b") is .None
+    assert slug_of("  My HUD_2 / ../é!") == "my-hud_2--"
+    assert has_errors(check_pack("ok", []))
+}
+
+test "only ch1 to ch100 are crosshair slots" {
+    for bad in ["0", "101", "", "07", "-1", "+1", "1.0", "a", "1a", "999999"] { assert parse_slot(bad) is .None }
+    for n in 1..=100u64 { assert parse_slot(std.text.show(n)) == .Some(n) }
+    assert slot_of("ch7.svg") == .Some(7)
+    assert slot_of("ch0.svg") is .None && slot_of("ch_draft.svg") is .None && slot_of("ch7.svg.bak") is .None
+    let good = Crosshair {}.svg()
+    assert check_crosshair("ch99.svg", good).is_empty()
+    assert has_errors(check_crosshair("ch0.svg", good))
+    assert has_errors(check_crosshair("ch101.svg", good))
+    assert has_errors(check_crosshair("ch9.png", good))
+    assert has_errors(check_crosshair("ch9.svg", "<svg/>"))
+}
+
+priv fn pixel(px: Vec<u8>, side: u64, x: u64, y: u64) -> Rgba {
+    let i = (y * side + x) * 4
+    Rgba { r: px[i], g: px[i + 1], b: px[i + 2], a: px[i + 3] }
+}
+
+test "every shape draws white over a black outline, round-trips, and stays on the grid" {
+    for s in SHAPES {
+        let c = s.start()
+        assert read_crosshair(c.svg()) == .Some(c)
+        assert c.reach() <= 128.0
+        assert check_crosshair("ch50.svg", c.svg()).is_empty()
+        let shot = svg.render(std.bytes.of_str(c.svg()), 256, 256)?
+        let white: u64 = 0
+        let black: u64 = 0
+        let i: u64 = 0
+        while i < shot.pixels.len() {
+            if shot.pixels[i + 3] == 255 && shot.pixels[i] == 255 { white += 1 }
+            if shot.pixels[i + 3] == 255 && shot.pixels[i] == 0 { black += 1 }
+            i += 4
+        }
+        assert white > 200 && black > 200
+        // Nothing touches the edge, where Quetoo would cut it off.
+        for n in 0..256u64 {
+            assert pixel(shot.pixels, 256, n, 0).a == 0 && pixel(shot.pixels, 256, 0, n).a == 0
+        }
+        let bare = c
+        bare.set(.Outline, 0.0)
+        assert !bare.svg().contains("#000000")
+    }
+}
+
+test "tinting colours the shape and leaves the outline black" {
+    let c = Crosshair { shape: .SquareDot, dot: 20.0, outline: 8.0 }
+    let shot = svg.render(std.bytes.of_str(c.svg()), 256, 256)?
+    let px = shot.pixels.clone()
+    tint_pixels(mut px, Rgba { r: 0, g: 255, b: 128, a: 128 })
+    assert pixel(px, 256, 128, 128) == Rgba { r: 0, g: 255, b: 128, a: 128 }
+    assert pixel(px, 256, 128, 104) == Rgba { r: 0, g: 0, b: 0, a: 128 }
+}
+
+test "colours convert both ways" {
+    for hex in ["#ff0000ff", "#08151ab8", "#ffffffff", "#000000ff", "#8fc7dc40", "#12ff34ff"] {
+        let .Some(c) = parse_hex(hex) else { assert false; return }
+        assert c.hex() == hex
+        assert c.hsl().rgb(c.a) == c
+    }
+    assert parse_hex("#fff") is .None && parse_hex("#ggffff") is .None && parse_hex("") is .None
+}
+
+/// What a stylesheet makes of a target name inside `#layout`.
+priv fn named_look(css: str) -> Look {
+    let json = with("TargetNameView").replace("\"class\": \"T", "\"identifier\": \"targetName\", \"class\": \"T")
+    let st = arrange(parse_tree(json) ?? Tree {}, parse_css(css).sheet, fallback_fonts(), .Everything, 800, 600)
+    st.nodes[st.first("#targetName") ?? 0].look
+}
+
+test "the cascade follows ObjectivelyMVC's weights" {
+    // #hud Text outranks a bare #targetName, and loses to #hud #targetName.
+    assert named_look("#hud Text { font-size: 10; } #targetName { font-size: 20; }").size == 10
+    assert named_look("#hud Text { font-size: 10; } #hud #targetName { font-size: 20; }").size == 20
+    // Type selectors match subclasses, and the more derived class weighs more.
+    assert named_look("OverlayText { font-size: 12; } Text { font-size: 30; }").size == 12
+    // Equal weight: the later rule wins.
+    assert named_look("#hud Text { font-size: 10; } #hud Text { font-size: 11; }").size == 11
+    assert named_look("#hud > Text { font-size: 9; }").size == 16
+    assert named_look("#layout > Text { font-size: 9; }").size == 9
+}
+
+/// The frame of the first widget a selector matches, as (x, y, w, h).
+priv fn frame(st: Stage, sel: str) -> (i64, i64, i64, i64) {
+    let .Some(i) = st.first(sel) else { return (-1, -1, -1, -1) }
+    let n = st.nodes[i]
+    (n.x, n.y, n.w, n.h)
+}
+
+test "presets anchor to the screen edges they promise" {
+    let fonts = fallback_fonts()
+    let d = Preset.Default.doc()
+    let st = arrange(d.tree, d.sheet, fonts, .Everything, 1920, 1080)
+    let (hx, hy, hw, hh) = frame(st, "#health")
+    assert (hx + hw / 2 - 960) * (hx + hw / 2 - 960) <= 4 && hy + hh == 1080 - 32
+    let (ax, _, aw, _) = frame(st, "#ammo")
+    let (rx, _, rw, _) = frame(st, "#armor")
+    assert ax + aw < hx && hx + hw < rx
+    assert ax >= 32 && rx + rw <= 1888
+    let (_, _, sw, sh) = frame(st, "#weaponBar .slot")
+    assert sw == 64 && sh == 64
+    let c = Preset.Chrome.doc()
+    let corners = arrange(c.tree, c.sheet, fonts, .Everything, 1920, 1080)
+    let (vx, vy, _, vh) = frame(corners, "#vitals")
+    assert vx == 0 && vy + vh == 1080
+    let (mx, my, mw, mh) = frame(corners, "#ammo")
+    assert mx + mw == 1920 && my + mh == 1080
+    // reversed puts the icon to the left of the number.
+    assert frame(corners, "#health ImageView").0 < frame(corners, "#health .number").0
+}
+
+test "nothing leaves the screen in any preset, scene or size" {
+    let fonts = fallback_fonts()
+    let sizes: [(i64, i64); 3] = [(1280, 720), (1920, 1080), (2560, 1440)]
+    for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
+        let d = p.doc()
+        for scene in [Scene.Everything, Scene.LowVitals, Scene.Spawn, Scene.TeamGame] {
+            for (w, h) in sizes {
+                let st = arrange(d.tree, d.sheet, fonts, scene, w, h)
+                for i in 0..st.nodes.len() {
+                    let n = st.nodes[i]
+                    if !st.visible(i) || n.w == 0 { continue }
+                    assert n.x >= 0 && n.y >= 0 && n.x + n.w <= w && n.y + n.h <= h
+                }
+            }
+        }
+    }
+}
+
+test "low vitals turn the colours Quetoo picks, whatever the stylesheet says" {
+    let d = Preset.Default.doc()
+    d.set("#hud #layout #vitals #health .number", "color", "#00ff00ff")
+    let calm = arrange(d.tree, d.sheet, fallback_fonts(), .Everything, 1920, 1080)
+    let low = arrange(d.tree, d.sheet, fallback_fonts(), .LowVitals, 1920, 1080)
+    assert calm.nodes[calm.first("#health .number") ?? 0].look.color == WHITE
+    assert low.nodes[low.first("#health .number") ?? 0].look.color == RED
+}
+
+test "every part of every entry reaches a widget, and an edit there wins the cascade" {
+    for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
+        let d = p.doc()
+        for e in ELEMENTS {
+            assert e == .AllText || !d.members(e).is_empty()
+            for part in d.parts(e) {
+                let (name, value) = if part.kind == .Text { ("font-size", "33") } else if part.kind == .Icon { ("width", "33") } else { ("padding", "33") }
+                let next = d.clone()
+                next.set(part.selector, name, value)
+                // No errors, and no ties for Quetoo's unstable sort to settle.
+                let issues = check_pack("a", pack_files("a", next))
+                for i in issues { dbg(i.text.clone()) }
+                assert issues.is_empty()
+                if e == .AllText { continue }
+                let st = arrange(next.tree, next.sheet, fallback_fonts(), .TeamGame, 1920, 1080)
+                let .Some(i) = st.first(part.selector) else { assert false; return }
+                let k = st.nodes[i].look
+                assert k.size == 33 || k.w == 33 || k.pad.a == 33
+            }
+        }
+    }
+}
+
+test "rounded and angled corners replace each other" {
+    let d = Preset.Chrome.doc()
+    let sel = "#hud #layout #vitals"
+    d.set_radius(sel, 9)
+    let k = arrange(d.tree, d.sheet, fallback_fonts(), .Everything, 1920, 1080)
+    assert !k.nodes[k.first(sel) ?? 0].look.is_cut()
+    d.set(sel, "corner-cut-top-left", "7")
+    d.set_cut(sel, Edges { a: 1, b: 2, c: 3, d: 4 })
+    assert d.sheet.own(sel, "corner-cut") == .Some("1 2 3 4") && d.sheet.own(sel, "border-radius") == .Some("0")
+    assert d.sheet.own(sel, "corner-cut-top-left") is .None
+    assert !has_errors(check_pack("a", pack_files("a", d)))
+}
+
+test "switching a widget off leaves it out of the pack, and it comes back after a reload" {
+    let d = Preset.Default.doc()
+    d.show(.Fps, false)
+    d.show(.Armor, false)
+    let json = emit_tree(d.tree)
+    assert !json.contains("FpsView") && !json.contains("\"armor\"") && json.contains("\"health\"")
+    let back = read_pack(json, emit_css(d.sheet, ""))?
+    assert !back.shows(.Fps) && !back.shows(.Armor) && back.shows(.Ping)
+    back.show(.Fps, true)
+    back.show(.Armor, true)
+    assert back.shows(.Fps) && back.shows(.Armor)
+    let again = emit_tree(back.tree)
+    assert again.contains("FpsView") && again.contains("\"armor\"")
+    assert !has_errors(check_pack("a", pack_files("a", back)))
+}
+
+test "a loose pack is scoped on import without losing its state rules" {
+    let css = "#stats { visibility: visible; } #hud.spectating .counters { visibility: hidden; } Text { color: #ffffff; } ChatView { spacing: 2; }"
+    let json = GOOD_JSON.replace("{\"identifier\": \"layout\"}", "{\"identifier\": \"layout\", \"subviews\": [{\"class\": \"StatView\"}]}")
+    let d = read_pack(json, css)?
+    assert d.sheet.rules[0].selectors[0] == "#hud #stats"
+    assert d.sheet.rules[1].selectors[0] == "#hud.spectating #layout .counters"
+    assert d.sheet.rules[2].selectors[0] == "#hud Text" && d.sheet.rules[3].selectors[0] == "ChatView"
+    let .Some(plain) = parse_selector(d.sheet.rules[0].selectors[0]) else { assert false; return }
+    let .Some(state) = parse_selector(d.sheet.rules[1].selectors[0]) else { assert false; return }
+    assert state.weight() > plain.weight()
+    // The unnamed StatView is health, and gains the name the inspector needs.
+    assert d.tree.by_id("health") is .Some(_)
+    assert !has_errors(check_pack("a", pack_files("a", d)))
+}
+
+test "restyling a slot keeps the selected slot's own look" {
+    let json = GOOD_JSON.replace("{\"identifier\": \"layout\"}", "{\"identifier\": \"layout\", \"subviews\": [{\"class\": \"WeaponBarView\", \"identifier\": \"weaponBar\"}]}")
+    let d = read_pack(json, "#hud .slot { border-width: 1; background-color: #111111; } #hud .slot.selected { background-color: #222222; }")?
+    d.set("#hud #layout #weaponBar .slot", "background-color", "#333333ff")
+    let st = arrange(d.tree, d.sheet, fallback_fonts(), .Everything, 1920, 1080)
+    let .Some(i) = st.first(".slot.selected") else { assert false; return }
+    assert st.nodes[i].look.bg == Rgba { r: 34, g: 34, b: 34, a: 255 }
+}
+
+test "rules that tie are reported, and repeated selectors are merged" {
+    let json = with("TargetNameView")
+    let tie = "#hud Text { font-size: 10; } #hud OverlayText { color: #ffffff; } #layout Text { font-size: 12; }"
+    let found = false
+    for i in check_pack("a", files_of(json, tie.replace("#layout Text", "#hud Text"))) { if i.text.contains("equal weight") { found = true } }
+    assert found
+    let d = read_pack(json, "#hud Text, #hud .a { font-size: 10; } #hud Text { font-size: 12; }")?
+    assert d.sheet.rules.len() == 2 && d.sheet.own("#hud Text", "font-size") == .Some("12")
+    assert check_pack("a", pack_files("a", d)).is_empty()
+}
+
+priv const ROOT: str = "/q/default"
+
+test "installing writes a loadable pack and keeps the one it replaces" {
+    provide { std.sys.MemFs } {
+        let d = Preset.Default.doc()
+        let dir = install_pack(ROOT, "mine", d)?
+        assert dir == "/q/default/ui/hud/mine"
+        assert list_packs(ROOT) == ["mine"]
+        assert load_pack(ROOT, "mine")? == d
+        // Writing the same pack again keeps no backup.
+        let _ = install_pack(ROOT, "mine", d)?
+        assert !std.sys.Fs.exists("$dir/hud.css.bak")?
+        let old = std.sys.Fs.read_text("$dir/hud.css")?
+        d.set("#hud Text", "font-size", "19")
+        let _ = install_pack(ROOT, "mine", d)?
+        assert std.sys.Fs.read_text("$dir/hud.css.bak")? == old
+        assert !has_errors(check_css(std.sys.Fs.read_text("$dir/hud.css")?))
+        // Only the pack's own folder was touched.
+        assert std.sys.Fs.list("/q/default/ui/hud")?.len() == 1
+        assert std.sys.Fs.list("/q/default")?.len() == 1
+    }
+}
+
+test "an invalid pack never reaches the disk" {
+    provide { std.sys.MemFs } {
+        let d = Preset.Default.doc()
+        d.set("#hud Text", "font-size", "19px")
+        assert (try install_pack(ROOT, "mine", d)) is .Err(.Invalid { .. })
+        assert (try install_pack(ROOT, "../mine", Preset.Default.doc())) is .Err(.Invalid { .. })
+        assert (try install_pack(ROOT, "default", Preset.Default.doc())) is .Err(.Invalid { .. })
+        assert !std.sys.Fs.exists("/q")?
+    }
+}
+
+test "a style-only pack opens over the default widgets" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("$ROOT/ui/hud/thin")?
+        std.sys.Fs.make_dir_all("$ROOT/ui/hud/empty")?
+        std.sys.Fs.write("$ROOT/ui/hud/thin/hud.css", std.bytes.of_str("#hud Text { font-size: 21; }"))?
+        assert list_packs(ROOT) == ["thin"]
+        let d = load_pack(ROOT, "thin")?
+        assert d.shows(.Health) && d.sheet.own("#hud Text", "font-size") == .Some("21")
+        std.sys.Fs.write("$ROOT/ui/hud/thin/hud.json", std.bytes.of_str("{"))?
+        assert (try load_pack(ROOT, "thin")) is .Err(.Disk { .. })
+    }
+}
+
+test "crosshairs install into numbered slots only" {
+    provide { std.sys.MemFs } {
+        let c = Shape.Ex.start()
+        assert install_crosshair(ROOT, 99, c)? == "/q/default/pics/ch99.svg"
+        assert load_crosshair(ROOT, 99) == .Some(c)
+        for bad in [0u64, 101, 5000] { assert (try install_crosshair(ROOT, bad, c)) is .Err(.Invalid { .. }) }
+        std.sys.Fs.write("$ROOT/pics/ch20.png", std.bytes.of_str("png"))?
+        assert (try install_crosshair(ROOT, 20, c)) is .Err(.Disk { .. })
+        let _ = install_crosshair(ROOT, 99, Shape.Cross.start())?
+        // The replaced file is kept outside pics, where Quetoo would trip over its name.
+        assert std.sys.Fs.read_text("$ROOT/hud-studio-backup/ch99.svg")? == c.svg()
+        for f in std.sys.Fs.list("$ROOT/pics")? { assert slot_of(f.name) is .Some(_) }
+        let slots = read_slots(ROOT)
+        assert slots.state(99) == .Svg && slots.state(20) == .Png && slots.state(3) == .Stock && slots.state(7) == .Free
+        assert slots.free() == 7
+    }
+}
+
+test "bundled fonts have the metrics the layout needs, and only real fonts install" {
+    provide { std.sys.SystemFs } {
+        let names = ["Coda-Regular", "ShareTechMono-Regular", "MPlusU-Bold", "BarlowCondensed-SemiBold", "Rajdhani-Bold"]
+        for n in names {
+            let f = load_font("assets/fonts/$n.ttf")?
+            assert f.width("100", 40) > 30 && f.width("100", 40) < 100 && f.height(40) >= 40 && f.height(40) < 80
+        }
+        let round = load_font("assets/fonts/MPlusU-Bold.ttf")?
+        assert round.family == "M PLUS U" && round.width("111", 50) == round.width("000", 50)
+        let raj = load_font("assets/fonts/Rajdhani-Bold.ttf")?
+        assert raj.width("1", 100) < raj.width("0", 100)
+        let bytes = std.sys.Fs.read("assets/fonts/Rajdhani-Bold.ttf")?
+        // A cut-off file fails cleanly at every length.
+        for i in 0..200u64 { assert (try read_font(bytes.view_of()[0..i * 7])) is .Err(_) }
+        provide { std.sys.MemFs } {
+            std.sys.Fs.write("/r.ttf", bytes)?
+            std.sys.Fs.write("/bad.ttf", std.bytes.of_str("not a font"))?
+            assert (try install_font(ROOT, 0, "/bad.ttf")) is .Err(.Disk { .. })
+            assert read_overrides(ROOT)[0] is .None
+            install_font(ROOT, 0, "/r.ttf")?
+            assert read_overrides(ROOT)[0] == .Some("Rajdhani")
+            assert std.sys.Fs.exists("$ROOT/ui/fonts/MPlusU-Bold.ttf")?
+            restore_font(ROOT, 0)?
+            assert read_overrides(ROOT)[0] is .None
+        }
+    }
+}

@@ -1,0 +1,203 @@
+/// Everything that touches Quetoo's user directory. Nothing is written before it passes the validator.
+namespace hud_studio
+
+@derive(Eq, Show)
+pub enum Refused {
+    /// The validator found errors.
+    Invalid { issues: Vec<Issue> }
+    /// The disk or a file on it got in the way.
+    Disk { reason: str }
+}
+
+/// Quetoo's `default` game folder in a home directory.
+pub fn quetoo_dir(home: str) -> str {
+    std.path.join(home, "Library/Application Support/WickedOldGames/Quetoo/default")
+}
+
+pub fn pack_dir(root: str, name: str) -> str { std.path.join(root, "ui/hud/$name") }
+
+pub fn hud_command(name: str) -> str { "set cg_hud default; set cg_hud $name" }
+
+pub fn crosshair_command(slot: u64) -> str { "set cg_drawCrosshair 0; set cg_drawCrosshair $slot" }
+
+/// Keeps the weapon bar up. A day is long enough, and far larger values overflow and hide it.
+pub const WEAPON_BAR_COMMAND: str =
+    "set cg_selectWeaponInterval 86400000; set cg_selectWeaponFade 0; set cg_selectWeaponAlpha 1"
+
+priv fn disk(e: std.sys.IoError, doing: str) -> Refused { .Disk { reason: "Couldn't $doing ${e.path}: ${e.kind}." } }
+
+priv const MAX_FILE: u64 = 16777216
+
+priv fn read_small(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE) catch { e => fail disk(e, "read") }
+    bytes.to_str() catch { _ => fail Refused.Disk { reason: "$path is not text." } }
+}
+
+priv fn put(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.write_atomic(path, bytes) catch { e => fail disk(e, "write") }
+}
+
+/// Names in a folder, or none when it isn't there.
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let list = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+    for e in list { out.push(e.name.clone()) }
+    out.sort()
+    out
+}
+
+/// Installed packs that have a `hud.json` or a `hud.css`.
+pub fn list_packs(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for n in names_in(std.path.join(root, "ui/hud")) {
+        let dir = pack_dir(root, n)
+        let json = std.sys.Fs.exists(std.path.join(dir, "hud.json")) catch { std.sys.IoError { .. } => false }
+        let css = std.sys.Fs.exists(std.path.join(dir, "hud.css")) catch { std.sys.IoError { .. } => false }
+        if json || css { out.push(n.clone()) }
+    }
+    out
+}
+
+/// Opens an installed pack. A file it leaves out comes from Quetoo's default HUD, as in the game.
+pub fn load_pack(root: str, name: str) -> Doc needs { std.sys.Fs } fails { Refused } {
+    let dir = pack_dir(root, name)
+    let stock = Preset.Default.doc()
+    let json_path = std.path.join(dir, "hud.json")
+    let css_path = std.path.join(dir, "hud.css")
+    let json = if std.sys.Fs.exists(json_path) catch { std.sys.IoError { .. } => false } { read_small(json_path)? } else { emit_tree(stock.tree) }
+    let css = if std.sys.Fs.exists(css_path) catch { std.sys.IoError { .. } => false } { read_small(css_path)? } else { emit_css(stock.sheet, "") }
+    read_pack(json, css) catch { BadTree { reason } => fail Refused.Disk { reason: "Can't open $name: $reason" } }
+}
+
+pub fn pack_files(name: str, d: Doc) -> Vec<PackFile> {
+    [
+        PackFile { name: "hud.json", text: emit_tree(d.tree) },
+        PackFile { name: "hud.css", text: emit_css(d.sheet, "$name: made with Quetoo HUD Studio") },
+    ]
+}
+
+/// Keeps the file being replaced as `<file>.bak`, unless it is already identical.
+priv fn keep_old(path: str, next: [u8]) needs { std.sys.Fs } fails { Refused } {
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { return }
+    let old = std.sys.Fs.read(path) catch { e => fail disk(e, "read") }
+    if !std.bytes.eq(old, next) { put("$path.bak", old)? }
+}
+
+/// Validates and writes a pack, then returns its folder.
+pub fn install_pack(root: str, name: str, d: Doc) -> str needs { std.sys.Fs } fails { Refused } {
+    let files = pack_files(name, d)
+    let issues = check_pack(name, files)
+    if has_errors(issues) { fail Refused.Invalid { issues: move issues } }
+    let dir = pack_dir(root, name)
+    std.sys.Fs.make_dir_all(dir) catch { e => fail disk(e, "create") }
+    for f in files { keep_old(std.path.join(dir, f.name), std.bytes.of_str(f.text))? }
+    for f in files { put(std.path.join(dir, f.name), std.bytes.of_str(f.text))? }
+    dir
+}
+
+/// What a crosshair slot holds.
+@derive(Copy, Eq, Show)
+pub enum SlotUse { Free, Stock, Svg, Png }
+
+pub struct Slots { pub used: Vec<(u64, bool)> = [] }
+
+pub fn read_slots(root: str) -> Slots needs { std.sys.Fs } {
+    let out = Slots {}
+    for n in names_in(std.path.join(root, "pics")) {
+        if slot_of(n) is .Some(slot) { out.used.push((slot, n.ends_with(".png"))) }
+    }
+    out
+}
+
+pub fn Slots.state(s: Slots, slot: u64) -> SlotUse {
+    let found: SlotUse = if slot <= 6 { .Stock } else { .Free }
+    for i in 0..s.used.len() {
+        let (n, png) = s.used[i]
+        if n != slot { continue }
+        if png { return .Png }
+        found = .Svg
+    }
+    found
+}
+
+/// The first slot neither Quetoo nor the player uses.
+pub fn Slots.free(s: Slots) -> u64 {
+    for n in 7..101u64 { if s.state(n) == .Free { return n } }
+    100
+}
+
+/// Validates and writes `pics/ch<slot>.svg`, then returns its path.
+pub fn install_crosshair(root: str, slot: u64, c: Crosshair) -> str needs { std.sys.Fs } fails { Refused } {
+    let file = "ch$slot.svg"
+    let text = c.svg()
+    let issues = check_crosshair(file, text)
+    if slot < 1 || slot > 100 || has_errors(issues) { fail Refused.Invalid { issues: move issues } }
+    if read_slots(root).state(slot) == .Png {
+        fail Refused.Disk { reason: "Slot $slot already holds ch$slot.png, and Quetoo would list the slot twice. Pick another slot." }
+    }
+    let dir = std.path.join(root, "pics")
+    std.sys.Fs.make_dir_all(dir) catch { e => fail disk(e, "create") }
+    let path = std.path.join(dir, file)
+    // The old file can't stay beside it as ch<N>.svg.bak: Quetoo reads every ch* name as a slot.
+    keep_old_crosshair(root, file, text)?
+    put(path, std.bytes.of_str(text))?
+    path
+}
+
+priv fn keep_old_crosshair(root: str, file: str, next: str) needs { std.sys.Fs } fails { Refused } {
+    let path = std.path.join(root, "pics/$file")
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { return }
+    let old = std.sys.Fs.read(path) catch { e => fail disk(e, "read") }
+    if std.bytes.eq(old, std.bytes.of_str(next)) { return }
+    let dir = std.path.join(root, "hud-studio-backup")
+    std.sys.Fs.make_dir_all(dir) catch { e => fail disk(e, "create") }
+    put(std.path.join(dir, file), old)?
+}
+
+/// Opens a slot's design, when this app made it.
+pub fn load_crosshair(root: str, slot: u64) -> Option<Crosshair> needs { std.sys.Fs } {
+    let text = read_small(std.path.join(root, "pics/ch$slot.svg")) catch { Refused.Disk { .. } | Refused.Invalid { .. } => return .None }
+    read_crosshair(text)
+}
+
+/// The three font files Quetoo loads from disk, with the family each one stands for.
+pub const FONT_FILES: [(str, u64); 3] = [
+    ("MPlusU-Bold.ttf", 2), ("BarlowCondensed-SemiBold.ttf", 3), ("Rajdhani-Bold.ttf", 4),
+]
+
+pub fn font_path(root: str, slot: u64) -> str { std.path.join(root, "ui/fonts/${FONT_FILES[slot].0}") }
+
+pub fn load_font(path: str) -> FontInfo needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE) catch { e => fail disk(e, "read") }
+    read_font(bytes) catch { BadFont { reason } => fail Refused.Disk { reason } }
+}
+
+/// The name of the font replacing a slot, or `.None` while Quetoo's own is in use.
+pub fn read_overrides(root: str) -> Vec<Option<str>> needs { std.sys.Fs } {
+    let out: Vec<Option<str>> = []
+    for i in 0..3u64 {
+        let path = font_path(root, i)
+        if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) {
+            out.push(.None)
+            continue
+        }
+        let name = (load_font(path) catch { Refused.Disk { .. } | Refused.Invalid { .. } => FontInfo.fallback() }).family.clone()
+        out.push(.Some(if name.is_empty() { "Unreadable font" } else { name }))
+    }
+    out
+}
+
+/// Checks a `.ttf` and copies it over one of Quetoo's font slots.
+pub fn install_font(root: str, slot: u64, from: str) needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.sys.Fs.read_regular_bounded(from, MAX_FILE) catch { e => fail disk(e, "read") }
+    let _ = read_font(bytes) catch { BadFont { reason } => fail Refused.Disk { reason } }
+    std.sys.Fs.make_dir_all(std.path.join(root, "ui/fonts")) catch { e => fail disk(e, "create") }
+    keep_old(font_path(root, slot), bytes)?
+    put(font_path(root, slot), bytes)?
+}
+
+/// Goes back to Quetoo's own font, keeping the replacement as `.bak`.
+pub fn restore_font(root: str, slot: u64) needs { std.sys.Fs } fails { Refused } {
+    let path = font_path(root, slot)
+    std.sys.Fs.rename(path, "$path.bak") catch { e => fail disk(e, "remove") }
+}

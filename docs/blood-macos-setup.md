@@ -105,6 +105,8 @@ A scratch program rendered an SVG, encoded and decoded it as PNG, uploaded it an
 - **`rotation` and `letter_spacing` do nothing on macOS.** They compile, but only Android draws them.
 - **At most 1,024 uploaded images, 16,384 pixels a side.** Release old ones with `release_image`.
 
+- **Blending is linear,** and Quetoo's is sRGB. `game_alpha` in `src/preview.blood` corrects translucent HUD colours.
+
 **SVG** (`pkg/svg`)
 
 - Missing: `<style>` sheets, `<text>`, `<image>`, radial gradients, masks, clip paths, filters and dashed strokes.
@@ -113,10 +115,13 @@ A scratch program rendered an SVG, encoded and decoded it as PNG, uploaded it an
 **App structure**
 
 - **`ui.run` exposes no window handle,** so it cannot upload images or load fonts, and sets no minimum window size.
-  Move to `ui.app.Runner` when the editor needs these: it has `Runner.font`, a `min` size and close policies, and
-  `Runner.window_handle` for `ui.WindowHost.image`.
-- **Host calls need an inline closure.** A bare `on` function cannot carry `needs`, so file dialogs are called from an
-  inline `on` closure.
+  The app uses `ui.app.Runner`: `Runner.font`, a `min` size, and `Runner.with_window` for image uploads and the clipboard.
+- **`on` stays pure.** It queues an `Effect`, and the loop around `Runner.next` carries it out, then calls `invalidate_all`.
+- **The toolbar runs under the traffic lights,** so its first 88 points stay empty.
+- **`Env.arg(0)` is the first argument, not the program.** Find the bundle with `std.sys.Process.self_path`. Runs started from the
+  checkout hide this mistake, so test with `open` or from `/`.
+- **A field shows the value it is given.** If `on` rejects half-typed text, the field snaps back, so keep a draft in the state.
+- **`v.text` paints no `bg` or `border`.** Put it in a styled box.
 - **The menu bar is fixed:** App, Edit, View and Window. There is no File menu, so Open, Save and Export need in-window
   controls plus `v.key` shortcuts.
 - **Text fields own Cmd+Z while focused.** Document undo needs its own history and a `v.key` binding.
