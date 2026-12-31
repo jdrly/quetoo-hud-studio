@@ -406,7 +406,17 @@ priv fn restore(mut d: Doc, spare: Tree, ix: u64) {
         let found = stand_in(d, spare, c, home)
         home = match found {
             .Some(i) => i
-            .None => insert(mut d.tree, spare, c, home)
+            .None => {
+                let made = insert(mut d.tree, spare, c, home)
+                // Dividers belong to the container, not to any widget in it.
+                for k in spare.nodes[c].kids {
+                    let n = spare.nodes[k]
+                    if n.class == "View" && n.id.is_empty() && n.kids.is_empty() {
+                        d.tree.nodes[insert(mut d.tree, spare, k, made)].off = false
+                    }
+                }
+                made
+            }
         }
     }
     let _ = insert(mut d.tree, spare, ix, home)
