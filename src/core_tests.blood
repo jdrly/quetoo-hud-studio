@@ -241,7 +241,7 @@ test "nothing leaves the screen in any preset, scene or size" {
     let sizes: [(i64, i64); 3] = [(1280, 720), (1920, 1080), (2560, 1440)]
     for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
         let d = p.doc()
-        for scene in [Scene.Everything, Scene.LowVitals, Scene.Spawn, Scene.TeamGame] {
+        for scene in SCENES {
             for (w, h) in sizes {
                 let st = arrange(d.tree, d.sheet, fonts, scene, w, h)
                 for i in 0..st.nodes.len() {
@@ -251,6 +251,21 @@ test "nothing leaves the screen in any preset, scene or size" {
                 }
             }
         }
+    }
+}
+
+test "a spectator sees no vitals or counts, and is told so" {
+    for p in [Preset.Default, Preset.Chrome, Preset.Competitive] {
+        let d = p.doc()
+        let st = arrange(d.tree, d.sheet, fallback_fonts(), .Spectating, 1920, 1080)
+        let told = false
+        for i in 0..st.nodes.len() {
+            let n = st.nodes[i]
+            if n.class == "StatView" || n.class == "WeaponBarView" { assert !st.visible(i) }
+            if n.class == "SpectatorView" { told = st.visible(i) && n.text == "Spectating" }
+        }
+        assert told
+        assert !st.nodes[0].classes.is_empty()
     }
 }
 

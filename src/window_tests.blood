@@ -27,9 +27,17 @@ priv fn input_to(mut w: ui.Scene<Msg>, mut s: State, input: ui.Input) {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 }
 
-priv fn bar() -> ui.Id { ui.key("root").child("window").child("main").child("bar") }
+/// Something `at` put in the window.
+priv fn placed(name: str) -> ui.Id { ui.key("root").child(name).index(0) }
 
-priv fn body() -> ui.Id { ui.key("root").child("window").child("main").child("body") }
+priv fn preview() -> ui.Id { placed("stage").child("preview") }
+
+priv fn bar() -> ui.Id { placed("bar").child("bar") }
+
+/// What a capsule of the top row holds.
+priv fn inside(name: str) -> ui.Id { bar().child(name).child("pane").child("row") }
+
+priv fn install() -> ui.Id { bar().child("go").child("install") }
 
 priv fn send(mut s: State, move msg: Msg) {
     let cmds = ui.Cmds.new<Msg>()
@@ -41,7 +49,7 @@ test "the preview is the largest 16:9 box that fits" {
     assert wide.w == 800.0 && wide.h == 450.0
     let none = preview_size(-50.0, 100.0)
     assert none.w == 0.0 && none.h == 0.0
-    let stage = stage_size(MIN_W, MIN_H)
+    let stage = stage_size(State.new(), MIN_W, MIN_H)
     assert stage.w >= 500.0
 }
 
@@ -54,8 +62,8 @@ test "every entry, part, scene and mode draws, and nothing overflows the window"
             for i in 0..s.parts().len() {
                 send(mut s, .PickPart(i))
                 let r = rig(s)
-                let .Some(preview) = r.w.rect_of(body().child("stage").child("area").child("preview")) else { assert false; return }
-                assert preview.x >= 208.0 && preview.x + preview.w <= W - PANEL_W
+                let .Some(shot) = r.w.rect_of(preview()) else { assert false; return }
+                assert shot.x >= INSET * 2.0 + LIST_W && shot.x + shot.w <= W - PANEL_W - INSET * 2.0
             }
         }
     }
@@ -77,43 +85,241 @@ test "translucent colours land where Quetoo's sRGB blending puts them" {
     }
 }
 
-priv const SPARE: f32 = 20.0
+/// Every floating pane, with the panels open or closed.
+priv fn panes(w: ui.Scene<Msg>) -> Vec<(str, ui.Rect)> {
+    let out: Vec<(str, ui.Rect)> = []
+    for name in ["show-side", "mode", "history", "grid", "pack", "go", "show-inspect"] {
+        if w.rect_of(bar().child(name)) is .Some(r) { out.push((name.clone(), r)) }
+    }
+    if w.rect_of(placed("side").child("side")) is .Some(r) { out.push(("side", r)) }
+    if w.rect_of(placed("inspect").child("inspect")) is .Some(r) { out.push(("inspect", r)) }
+    if w.rect_of(placed("dock").child("line").child("dock")) is .Some(r) { out.push(("dock", r)) }
+    if w.rect_of(preview()) is .Some(r) { out.push(("preview", r)) }
+    out
+}
 
-test "the controls under the preview and in the toolbar fit the smallest window" {
+test "nothing touches at the smallest window: every pane keeps its gap to the edge and to its neighbours" {
     let s = State.new()
-    // A folder name the studio wouldn't write shows its longest hint.
+    // The longest labels the row has to hold.
     s.name = "My HUD"
     assert name_hint(s.name).contains("a-z") && name_hint("chrome") == "Name taken"
     for m in [Mode.Hud, Mode.Crosshair] {
         send(mut s, .Show(m))
-        let w = ui.Scene.open<Msg>(1024, MIN_W, MIN_H)
-        let sh = ui.FakeShell {}
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        let stage = body().child("stage")
-        let .Some(room) = w.rect_of(stage) else { assert false; return }
-        for at in ["dock", "tools"] {
-            for name in ["back", "rule-1", "scene", "rule-2", "screen", "zoom", "grid", "snap", "size"] {
-                // The test font runs narrower than the real one, so the bars need room to spare.
-                if w.rect_of(stage.child(at).child(name)) is .Some(r) {
-                    let spare: f32 = if at == "dock" { SPARE } else { 0.0 }
-                    assert r.x >= room.x + spare && r.x + r.w <= room.x + room.w - spare
+        for open in [true, false] {
+            for (vw, vh) in [(MIN_W, MIN_H), (W, H), (2560.0f32, 1300.0f32)] {
+                send(mut s, .ShowSidebar(open))
+                send(mut s, .ShowInspector(open))
+                let w = ui.Scene.open<Msg>(1024, vw, vh)
+                let sh = ui.FakeShell {}
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+                let all = panes(w)
+                assert all.len() == (if m == .Hud { 9 } else { 7 }) + (if open { 1 } else { 0 })
+                for i in 0..all.len() {
+                    let a = all[i].1
+                    assert a.w > 0.0 && a.h > 0.0
+                    assert a.x >= INSET - 0.01 && a.y >= INSET - 0.01 && a.x + a.w <= vw - INSET + 0.01 && a.y + a.h <= vh - INSET + 0.01
+                    for j in 0..i {
+                        let b = all[j].1
+                        let gap: f32 = 7.9
+                        assert a.x >= b.x + b.w + gap || b.x >= a.x + a.w + gap || a.y >= b.y + b.h + gap || b.y >= a.y + a.h + gap
+                    }
                 }
             }
         }
-        let .Some(install) = w.rect_of(bar().child("install")) else { assert false; return }
-        assert install.x + install.w <= MIN_W
+    }
+}
+
+/// SF's widths at 12 points, measured on macOS 27: tests have no real font, so the dock is added up here.
+priv const DOCK_LABELS: [f32; 14] = [28.0, 34.0, 36.0, 39.0, 15.0, 24.0, 39.0, 63.0, 38.0, 30.0, 31.0, 37.0, 37.0, 17.0]
+
+test "the dock's real labels fit between both panels in the smallest window" {
+    let need: f32 = 8.0 + 4.0 * 8.0 + 2.0
+    for i in 0..14u64 { need += DOCK_LABELS[i] + SEGMENT_PAD }
+    assert need + 12.0 <= stage_area(MIN_W, MIN_H, 1.0, 1.0).w
+}
+
+test "the top row lines up with macOS's window buttons, 26 points down" {
+    let s = State.new()
+    let r = rig(s)
+    for (name, p) in panes(r.w) {
+        if name == "side" || name == "inspect" || name == "dock" || name == "preview" { continue }
+        assert p.y + p.h * 0.5 == 26.0
+    }
+    let .Some(hide) = r.w.rect_of(placed("side").child("side").child("pane").child("top").child("hide")) else { assert false; return }
+    assert hide.y + hide.h * 0.5 == 26.0
+    send(mut s, .ShowSidebar(false))
+    let closed = rig(s)
+    // Clear of the buttons, which end 79 points in.
+    let .Some(first) = closed.w.rect_of(bar().child("show-side")) else { assert false; return }
+    assert first.x >= 84.0
+}
+
+test "each panel folds away on its own, and Tab folds or restores both" {
+    let s = State.new()
+    let r = rig(s)
+    let .Some(narrow) = r.w.rect_of(preview()) else { assert false; return }
+    click(mut r, mut s, placed("side").child("side").child("pane").child("top").child("hide").child("action"))
+    assert !s.sidebar && s.inspector
+    let one = rig(s)
+    assert one.w.rect_of(placed("side").child("side")) is .None
+    click(mut one, mut s, inside("show-side").child("side").child("action"))
+    assert s.sidebar
+    click(mut one, mut s, inside("show-inspect").child("inspect").child("action"))
+    assert s.sidebar && !s.inspector
+    // One is still open, so Tab closes it.
+    let work = s.work.clone()
+    input_to(mut one.w, mut s, .Key { key: .Tab })
+    assert !s.sidebar && !s.inspector
+    let both = rig(s)
+    let .Some(wide) = both.w.rect_of(preview()) else { assert false; return }
+    assert wide.w > narrow.w * 1.3
+    input_to(mut both.w, mut s, .Key { key: .Tab })
+    assert s.sidebar && s.inspector && s.work == work && s.undo.is_empty()
+    // Tab belongs to the dialog while one is open.
+    s.dialog = .Fonts
+    let modal = rig(s)
+    input_to(mut modal.w, mut s, .Key { key: .Tab })
+    assert s.sidebar && s.inspector
+}
+
+test "a menu opens over the window, picks, and closes on a click elsewhere or Escape" {
+    let s = State.new()
+    let r = rig(s)
+    let menu = inside("pack").child("source")
+    click(mut r, mut s, menu.child("action"))
+    assert s.menu == .Source
+    let open = rig(s)
+    let row = menu.child("menu").child("menu").child("pane").child("rows").index(1).child("item")
+    let .Some(at) = open.w.rect_of(row) else { assert false; return }
+    let x = at.x + 20.0
+    let y = at.y + 10.0
+    input_to(mut open.w, mut s, .Down { x, y })
+    input_to(mut open.w, mut s, .Up { x, y })
+    assert s.source == "Quetoo Chrome" && s.menu == .None
+    for way in 0..2u64 {
+        send(mut s, .Open(.Source))
+        let again = rig(s)
+        if way == 0 {
+            input_to(mut again.w, mut s, .Key { key: .Escape })
+        } else {
+            input_to(mut again.w, mut s, .Down { x: 700.0, y: 780.0 })
+            input_to(mut again.w, mut s, .Up { x: 700.0, y: 780.0 })
+        }
+        assert s.menu == .None
+    }
+}
+
+test "the font menu draws over every row it covers" {
+    let s = State.new()
+    send(mut s, .Pick(.AllText))
+    send(mut s, .Open(.Family))
+    let r = rig(s)
+    let rows = placed("inspect").child("inspect").child("pane").child("of-All Text").child("type").child("group").child("rows")
+    let pick = rows.child("font").index(0).child("family").child("pick")
+    let menu = pick.child("menu").child("menu").child("pane")
+    let .Some(over) = r.w.rect_of(menu) else { assert false; return }
+    let .Some(under) = r.w.rect_of(rows.child("all").child("font-size")) else { assert false; return }
+    assert over.y < under.y + 4.0 && over.y + over.h > under.y + under.h
+    // A click where the menu covers a slider goes to the menu.
+    let x = over.x + 40.0
+    let y = over.y + 5.0 + 28.0 * 4.0 + 14.0
+    let size = s.work.clone()
+    input_to(mut r.w, mut s, .Down { x, y })
+    input_to(mut r.w, mut s, .Up { x, y })
+    assert s.menu == .None && s.work != size && s.dialog == .None
+    let .Some(p) = s.current() else { assert false; return }
+    assert s.look(p).family == 4
+    // Installing leaves no menu open behind the dialog.
+    send(mut s, .Open(.Family))
+    send(mut s, .Install)
+    assert s.menu == .None
+}
+
+priv const DRAFTS: str = "/home/Library/Application Support/Quetoo HUD Studio"
+
+test "quitting and opening the app again brings the unfinished work back" {
+    provide { std.sys.MemFs } {
+        assert support_dir("/home") == DRAFTS && draft_path(DRAFTS).ends_with("/draft.json")
+        let s = State.new()
+        assert load_draft(DRAFTS) is .None
+        let auto = Autosave { saved: .Some(s.draft()) }
+        // Opening the app and looking around writes nothing.
+        send(mut s, .Pick(.Timer))
+        send(mut s, .Panels)
+        assert !auto.tick(DRAFTS, mut s, 1, true) && !std.sys.Fs.exists(draft_path(DRAFTS))?
+        send(mut s, .Start(.Competitive))
+        send(mut s, .Name("compact_test"))
+        send(mut s, .Toggle(.Fps))
+        send(mut s, .Grab(.Pickup))
+        send(mut s, .Drag { dx: -200, dy: 90 })
+        send(mut s, .Drop)
+        send(mut s, .PickShape(.Ticks))
+        send(mut s, .SetDim { dim: .Radius, value: 91.0 })
+        send(mut s, .Tint(Rgba { r: 9, g: 8, b: 7, a: 250 }))
+        send(mut s, .Slot("44"))
+        assert !auto.tick(DRAFTS, mut s, 1, true) && s.dialog == .None
+
+        let next = State.new()
+        let .Some(d) = load_draft(DRAFTS) else { assert false; return }
+        next.resume(d)
+        assert next.work == s.work && next.name == "compact_test" && next.slot == "44" && next.tint == s.tint
+        assert !next.work.doc.shows(.Fps) && next.stage.nodes.len() == s.stage.nodes.len()
+        assert spot_of(next, .Pickup) == spot_of(s, .Pickup)
+        // A widget hidden before quitting can still be shown.
+        send(mut next, .Toggle(.Fps))
+        assert next.work.doc.shows(.Fps)
+        let _ = rig(next)
+    }
+}
+
+test "a draft is saved soon after an edit, but not at every step of a drag" {
+    provide { std.sys.MemFs } {
+        let s = State.new()
+        let auto = Autosave { saved: .Some(s.draft()) }
+        let t = SAVE_EVERY_NS * 10
+        send(mut s, .Name("a"))
+        assert !auto.tick(DRAFTS, mut s, t, false)
+        send(mut s, .Name("ab"))
+        // Too soon: still waiting, and saved once the time is up.
+        assert auto.tick(DRAFTS, mut s, t + 1, false)
+        assert !auto.tick(DRAFTS, mut s, t + SAVE_EVERY_NS, false)
+        let .Some(d) = load_draft(DRAFTS) else { assert false; return }
+        assert d.name == "ab"
+        send(mut s, .Grab(.Health))
+        send(mut s, .Drag { dx: 5, dy: -5 })
+        assert auto.tick(DRAFTS, mut s, t * 9, false)
+        send(mut s, .Drop)
+        assert !auto.tick(DRAFTS, mut s, t * 9, false) && !auto.is_due(s)
+    }
+}
+
+test "a damaged draft is set aside instead of stopping the app or being overwritten" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(DRAFTS)?
+        let good = std.json.encode<Draft>(State.new().draft())
+        let bad: [str; 5] = [
+            "", "{", "{\"version\":1}", good.replace("\"version\":1", "\"version\":99"),
+            // A widget that says it is its own child.
+            good.replace("\"kids\":[1", "\"kids\":[0"),
+        ]
+        for text in bad {
+            assert text != good
+            std.sys.Fs.write(draft_path(DRAFTS), std.bytes.of_str(text))?
+            assert load_draft(DRAFTS) is .None
+            assert std.sys.Fs.read_text("${draft_path(DRAFTS)}.bad")? == text && !std.sys.Fs.exists(draft_path(DRAFTS))?
+        }
     }
 }
 
 test "the toolbar switches mode and queues an install" {
     let s = State.new()
     let r = rig(s)
-    click(mut r, mut s, bar().child("install"))
+    click(mut r, mut s, install())
     assert s.effects == [Effect.InstallHud { overwrite: false }]
     send(mut s, .Show(.Crosshair))
     s.effects = []
     let again = rig(s)
-    click(mut again, mut s, bar().child("install"))
+    click(mut again, mut s, install())
     assert s.effects == [Effect.InstallCrosshair { overwrite: false }]
 }
 
@@ -121,8 +327,7 @@ test "clicking a widget in the preview selects it" {
     let s = State.new()
     send(mut s, .Pick(.Fps))
     let r = rig(s)
-    let preview = body().child("stage").child("area").child("preview")
-    let .Some(rect) = r.w.rect_of(preview) else { assert false; return }
+    let .Some(rect) = r.w.rect_of(preview()) else { assert false; return }
     let .Some(ix) = s.stage.first("#health") else { assert false; return }
     let n = s.stage.nodes[ix]
     let k = rect.w / 1920.0
@@ -273,8 +478,7 @@ priv fn spot_of(s: State, e: Element) -> Spot { s.work.doc.frame_of(s.stage, e) 
 test "dragging a widget with the mouse moves it by exactly that much, in one undo step" {
     let s = State.new()
     let r = rig(s)
-    let preview = body().child("stage").child("area").child("preview")
-    let .Some(rect) = r.w.rect_of(preview) else { assert false; return }
+    let .Some(rect) = r.w.rect_of(preview()) else { assert false; return }
     let k = rect.w / 1920.0
     let before = spot_of(s, .WeaponBar)
     let work = s.work.clone()
@@ -411,12 +615,12 @@ test "the drawn grid stays readable and inside a canvas's stroke limit" {
 test "sidebar rows are centred, and every segment has room for its label" {
     let s = State.new()
     let r = rig(s)
-    let list = ui.key("root").child("window").child("side").child("list")
+    let list = placed("side").child("side").child("pane").child("list")
     for i in 0..ELEMENTS.len() {
         let row = list.child("entry").index(i)
         let .Some(all) = r.w.rect_of(row) else { assert false; return }
         let .Some(pill) = r.w.rect_of(row.child("pick")) else { assert false; return }
-        assert pill.y == all.y && pill.h == all.h && all.h == 30.0
+        assert pill.y == all.y && pill.h == all.h && all.h == ROW_H
         if r.w.rect_of(row.child("side").child("eye")) is .Some(eye) {
             assert std.f32.abs(eye.y + eye.h * 0.5 - pill.y - pill.h * 0.5) < 0.01
         }

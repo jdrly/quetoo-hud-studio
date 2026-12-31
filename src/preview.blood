@@ -1,7 +1,7 @@
 /// The live preview: the laid-out HUD over a backdrop, and the crosshair stage.
 namespace hud_studio
 
-priv const ASPECT: f32 = 1.7777778
+pub const ASPECT: f32 = 1.7777778
 
 /// The largest 16:9 size that fits in `w` by `h`, or zero when there is no room.
 pub fn preview_size(w: f32, h: f32) -> ui.Size {
@@ -134,12 +134,22 @@ priv const TARGETS: [Element; 16] = [
     .Health, .Armor, .Ammo, .Frags, .Deaths, .TeamScores,
 ]
 
+/// The previewed screen's corner radius.
+priv const SCREEN_R: f32 = 10.0
+
 priv fn hud_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let (sw, _) = SCREENS[s.screen]
     let k = size.w / sw.to_f32()
-    let frame = v.style(ui.Style { clip_children: true })
+    // The screen lifts off the blurred scene with a shadow and a hairline of light.
+    let lift = v.style(ui.Style { radius: SCREEN_R, shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.5 })
+    let rim = v.style(ui.Style { radius: SCREEN_R, border_w: 0.5, border: .Some(white(0.3)), bg: .Some(ui.Color.clear()) })
+    v.rect("lift", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: lift })
+    v.decorative()
+    let frame = v.style(ui.Style { clip_children: true, radius: SCREEN_R })
     v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: frame }) { mut v =>
         backdrop(mut v, "backdrop", s, size)
+        v.rect("rim", ui.Box { w: .Fill, h: .Fill, style: rim })
+        v.decorative()
         if s.grid { grid_lines(mut v, size, k, s.step()) }
         let side = CROSSHAIR_PT * k
         if !s.pictures.real.is_none() {
@@ -255,30 +265,31 @@ pub const CROSSHAIR_PT: f32 = 32.0
 
 priv const INSET_W: f32 = 208.0
 
-priv fn crosshair_preview(mut v: ui.View<Msg>, s: State, size: ui.Size) {
-    let frame = v.style(ui.Style { clip_children: true })
-    v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: frame }) { mut v =>
-        backdrop(mut v, "backdrop", s, size)
-        let side = CROSSHAIR_PT * ZOOMS[s.zoom]
-        at(mut v, "cross", 0, (size.w - side) * 0.5, (size.h - side) * 0.5) { mut v =>
-            if !s.pictures.big.is_none() { v.image("c", ui.Size { w: side, h: side }, s.pictures.big) }
-        }
-        if s.zoom == 0 { return }
-        // The same scene again with the crosshair as small as it is in the game.
-        let iw = std.num.min<f32>(INSET_W, size.w * 0.3)
-        let small = ui.Size { w: iw, h: std.f32.floor(iw / ASPECT) }
-        let edge = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.6)), bg: .Some(ui.Color.clear()) })
-        at(mut v, "inset", 0, size.w - small.w - 16.0, size.h - small.h - 16.0) { mut v =>
-            v.stack("box", ui.Box { w: .Fixed { pt: small.w }, h: .Fixed { pt: small.h } }) { mut v =>
-                backdrop(mut v, "scene", s, small)
-                at(mut v, "real", 0, (small.w - CROSSHAIR_PT) * 0.5, (small.h - CROSSHAIR_PT) * 0.5) { mut v =>
-                    if !s.pictures.inset.is_none() { v.image("c", ui.Size { w: CROSSHAIR_PT, h: CROSSHAIR_PT }, s.pictures.inset) }
-                }
-                v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
-                let label = v.style(ui.Style {
-                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)),
-                })
-                let tag = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.7)), pad: ui.Insets.xy(6.0, 3.0) })
+/// The crosshair in the middle of the free space. The scene behind it fills the window.
+priv fn crosshair_preview(mut v: ui.View<Msg>, s: State, area: ui.Rect) {
+    let side = CROSSHAIR_PT * ZOOMS[s.zoom]
+    at(mut v, "cross", 0, area.x + (area.w - side) * 0.5, area.y + (area.h - side) * 0.5) { mut v =>
+        if !s.pictures.big.is_none() { v.image("c", ui.Size { w: side, h: side }, s.pictures.big) }
+    }
+    if s.zoom == 0 { return }
+    // The same scene again with the crosshair as small as it is in the game.
+    let small = ui.Size { w: INSET_W, h: std.f32.floor(INSET_W / ASPECT) }
+    let lift = v.style(ui.Style { radius: 12.0, shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.45 })
+    let clip = v.style(ui.Style { clip_children: true, radius: 12.0 })
+    let edge = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(white(0.35)), bg: .Some(ui.Color.clear()) })
+    at(mut v, "inset", 0, area.x + area.w - small.w, area.y + area.h - small.h) { mut v =>
+        v.rect("lift", ui.Box { w: .Fixed { pt: small.w }, h: .Fixed { pt: small.h }, style: lift })
+        v.decorative()
+        v.stack("box", ui.Box { w: .Fixed { pt: small.w }, h: .Fixed { pt: small.h }, style: clip }) { mut v =>
+            backdrop(mut v, "scene", s, small)
+            at(mut v, "real", 0, (small.w - CROSSHAIR_PT) * 0.5, (small.h - CROSSHAIR_PT) * 0.5) { mut v =>
+                if !s.pictures.inset.is_none() { v.image("c", ui.Size { w: CROSSHAIR_PT, h: CROSSHAIR_PT }, s.pictures.inset) }
+            }
+            v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
+            v.decorative()
+            let label = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) })
+            let tag = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.7)), radius: 9.0, pad: ui.Insets.xy(8.0, 2.0) })
+            at(mut v, "tag", 0, 8.0, 8.0) { mut v =>
                 v.col("tag", ui.Box { w: .Hug, h: .Hug, style: tag }) { mut v => v.text("label", "Actual size", label) }
             }
         }

@@ -1,7 +1,7 @@
 /// Parametric crosshairs: white shapes the game tints, over black shapes it cannot.
 namespace hud_studio
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Shape { RingDot, Cross, Ticks, ArcsDot, ArcsPlus, SquareDot, Ex }
 
 pub const SHAPES: [Shape; 7] = [.RingDot, .Cross, .Ticks, .ArcsDot, .ArcsPlus, .SquareDot, .Ex]
@@ -19,7 +19,7 @@ pub fn Shape.title(s: Shape) -> str {
 }
 
 /// Dimensions on Quetoo's 256 by 256 grid, which it draws at 32 HUD pixels.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Crosshair {
     pub shape: Shape = .RingDot
     pub radius: f32 = 72.0

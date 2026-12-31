@@ -2,7 +2,7 @@
 /// as an `Effect`, which the app loop carries out.
 namespace hud_studio
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Mode { Hud, Crosshair }
 
 /// Work only the app loop can do, because it needs the disk, the clipboard or a system dialog.
@@ -32,7 +32,7 @@ pub enum Dialog {
 
 /// Which menu is open.
 @derive(Copy, Eq, Show)
-pub enum Menu { None, Source, Family, Screen }
+pub enum Menu { None, Source, Family }
 
 pub enum Msg {
     Show(Mode)
@@ -83,6 +83,12 @@ pub enum Msg {
     Fonts
     ChooseFont(u64)
     RestoreFont(u64)
+    ShowSidebar(bool)
+    ShowInspector(bool)
+    /// Tab: hides both panels, or brings both back.
+    Panels
+    /// Does nothing. A field sends it for Tab, so leaving a field never hides the panels.
+    Stay
 }
 
 /// The two documents, which share one undo history.
@@ -92,6 +98,8 @@ pub struct Work { pub doc: Doc, pub cross: Crosshair }
 /// Uploaded pictures. All are empty in tests and until the window opens.
 pub struct Pictures {
     pub backdrops: Vec<ui.ImageId> = []
+    /// The same scenes out of focus, for the space around the preview.
+    pub ambient: Vec<ui.ImageId> = []
     pub icons: Vec<ui.ImageId> = []
     pub shapes: Vec<ui.ImageId> = []
     pub big: ui.ImageId = ui.ImageId.none()
@@ -137,6 +145,8 @@ pub struct State {
     /// An index into `GRIDS`.
     pub grid_size: u64 = 1
     pub drag: Option<Dragging> = .None
+    pub sidebar: bool = true
+    pub inspector: bool = true
     pub menu: Menu = .None
     pub dialog: Dialog = .None
     pub copied: bool = false
@@ -441,6 +451,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => s.swap_history(true)
         .Redo => s.swap_history(false)
         .Install => {
+            s.menu = .None
             if s.dialog == .None {
                 if s.mode == .Hud {
                     if bad_name(s.name) is .None { s.effects.push(.InstallHud { overwrite: false }) }
@@ -468,6 +479,21 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fonts => s.dialog = .Fonts
         .ChooseFont(i) => s.effects.push(.ChooseFont { slot: i })
         .RestoreFont(i) => s.effects.push(.RestoreFont { slot: i })
+        .ShowSidebar(yes) => {
+            s.sidebar = yes
+            s.menu = .None
+        }
+        .ShowInspector(yes) => {
+            s.inspector = yes
+            s.menu = .None
+        }
+        .Panels => {
+            let any = s.sidebar || s.inspector
+            s.sidebar = !any
+            s.inspector = !any
+            s.menu = .None
+        }
+        .Stay => {}
     }
     s.refresh()
 }

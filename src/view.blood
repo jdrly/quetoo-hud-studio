@@ -1,64 +1,92 @@
-/// The window: toolbar, widget or shape list, stage, inspector and dialogs.
+/// The window: an edge-to-edge stage, with the top row, sidebar, inspector, dock and dialogs floating over it.
 namespace hud_studio
 
-/// macOS's unified toolbar height, which centres the window buttons.
-priv const BAR_H: f32 = 52.0
-pub const LIST_W: f32 = 216.0
-priv const DOCK_H: f32 = 52.0
-priv const MARGIN: f32 = 20.0
-/// The smallest window the panels and a useful stage fit in.
-pub const MIN_W: f32 = 1380.0
-pub const MIN_H: f32 = 700.0
-
-/// The stage size for a window, which the app loop also needs to draw crosshairs sharply.
-pub fn stage_size(w: f32, h: f32) -> ui.Size {
-    preview_size(w - LIST_W - PANEL_W - MARGIN * 2.0, h - BAR_H - DOCK_H * 2.0)
-}
+/// The smallest window in which the top row and the dock fit beside both open panels.
+pub const MIN_W: f32 = 1320.0
+pub const MIN_H: f32 = 680.0
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let p = palette()
-    let canvas = v.style(ui.Style { bg: .Some(p.canvas) })
-    let panel = v.style(ui.Style { bg: .Some(p.panel) })
-    let size = stage_size(v.width(), v.height())
+    let w = v.width()
+    let h = v.height()
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        // How open each panel is, from 0 to 1, so the preview grows into the space as it leaves.
+        let side = v.spring("side-open", if s.sidebar { 1.0 } else { 0.0 }, motion.SETTLE)
+        let inspect = v.spring("inspect-open", if s.inspector { 1.0 } else { 0.0 }, motion.SETTLE)
+        let area = stage_area(w, h, side, inspect)
         shortcuts(mut v, s)
-        v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            // The sidebar paints nothing, so macOS's own sidebar material shows through.
-            v.col("side", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fill }) { mut v =>
-                v.spacer("lights", .Fill, .Fixed { pt: BAR_H })
-                v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 12.0 }, gap: 2.0 }) { mut v =>
-                    if s.mode == .Hud { widget_list(mut v, s) } else { shape_list(mut v, s) }
+        stage_floor(mut v, s, area)
+        if s.mode == .Hud {
+            let size = preview_size(area.w, area.h)
+            at(mut v, "stage", 0, area.x + (area.w - size.w) * 0.5, area.y + (area.h - size.h) * 0.5) { mut v => hud_preview(mut v, s, size) }
+        } else {
+            crosshair_preview(mut v, s, area)
+        }
+        if s.menu != .None { click_away(mut v) }
+        at(mut v, "dock", 0, area.x, h - INSET - DOCK_H) { mut v =>
+            v.row("line", ui.Box { w: .Fixed { pt: area.w }, h: .Fixed { pt: DOCK_H }, justify: .Center }) { mut v =>
+                glass(mut v, "dock", .Capsule, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                    v.row("row", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => dock(mut v, s) }
                 }
             }
-            v.col("main", ui.Box { h: .Fill, style: canvas }) { mut v =>
-                v.row("bar", ui.Box { h: .Fixed { pt: BAR_H }, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0), style: panel }) { mut v => toolbar(mut v, s) }
-                edge_line(mut v, "bar-edge")
-                v.row("body", ui.Box { h: .Fill }) { mut v =>
-                    v.col("stage", ui.Box { h: .Fill }) { mut v =>
-                        v.row("tools", ui.Box { h: .Fixed { pt: DOCK_H }, align: .Center, gap: 8.0, pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v => tools(mut v, s) }
-                        v.col("area", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            if s.mode == .Hud { hud_preview(mut v, s, size) } else { crosshair_preview(mut v, s, size) }
-                        }
-                        v.row("dock", ui.Box { h: .Fixed { pt: DOCK_H }, align: .Center, justify: .Center, gap: DOCK_GAP }) { mut v => dock(mut v, s) }
-                    }
-                    let side = v.style(ui.Style { bg: .Some(p.line) })
-                    v.rect("side-edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: side })
-                    // Each entry scrolls from its own top.
-                    v.scroll(if s.mode == .Hud { "inspect-${s.element.title()}" } else { "inspect-cross" }, ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fill, pad: ui.Insets.xy(12.0, 16.0), gap: 18.0, style: panel }) { mut v =>
-                        if s.mode == .Hud { hud_inspector(mut v, s) } else { crosshair_inspector(mut v, s) }
-                    }
-                }
+        }
+        if side > 0.004 {
+            at(mut v, "side", 0, INSET - (1.0 - side) * (LIST_W + INSET * 3.0), INSET) { mut v =>
+                glass(mut v, "side", .Panel, ui.Box { w: .Fixed { pt: LIST_W }, h: .Fixed { pt: h - INSET * 2.0 } }) { mut v => sidebar(mut v, s) }
             }
+        }
+        if inspect > 0.004 {
+            let top = INSET * 2.0 + BAR_H
+            at(mut v, "inspect", 0, w - (PANEL_W + INSET) * inspect + (1.0 - inspect) * INSET * 2.0, top) { mut v =>
+                glass(mut v, "inspect", .Panel, ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: h - top - INSET } }) { mut v => inspector(mut v, s) }
+            }
+        }
+        // Clear of the sidebar while it is open, else of the window buttons.
+        let left = LIGHTS_W + (INSET * 2.0 + LIST_W - LIGHTS_W) * side
+        at(mut v, "bar", 0, left, INSET) { mut v =>
+            v.row("bar", ui.Box { w: .Fixed { pt: w - left - INSET }, h: .Fixed { pt: BAR_H }, align: .Center, gap: 8.0 }) { mut v => toolbar(mut v, s) }
         }
         dialogs(mut v, s)
     }
 }
 
-priv const DOCK_GAP: f32 = 18.0
+/// Where the space macOS keeps for its window buttons ends.
+priv const LIGHTS_W: f32 = 92.0
 
-priv fn edge_line(mut v: ui.View<Msg>, key: str) {
-    let st = v.style(ui.Style { bg: .Some(palette().line) })
-    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+/// Closes an open menu on a click anywhere outside it.
+priv fn click_away(mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Close)
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.rect("away", ui.Box { w: .Fill, h: .Fill, style: st })
+    v.on_click(.Close)
+    v.decorative()
+}
+
+/// The sidebar starts with a row for the window buttons, which macOS draws over it.
+priv fn sidebar(mut v: ui.View<Msg>, s: State) {
+    v.row("top", ui.Box { h: .Fixed { pt: BAR_H }, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        icon_button(mut v, "hide", "sidebar.left", "Hide the sidebar", "", false, true, 24.0, .ShowSidebar(false))
+    }
+    v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 10.0, right: 8.0, bottom: 10.0 }, gap: 2.0 }) { mut v =>
+        if s.mode == .Hud { widget_list(mut v, s) } else { shape_list(mut v, s) }
+    }
+}
+
+/// The picked entry's name and place stay put while its settings scroll.
+priv fn inspector(mut v: ui.View<Msg>, s: State) {
+    let p = palette()
+    let title = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let digits = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(p.quiet) })
+    v.col("head", ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets { left: PAD, top: 14.0, right: PAD, bottom: 12.0 } }) { mut v =>
+        v.text("title", if s.mode == .Hud { s.element.title() } else { s.work.cross.shape.title() }, title)
+        v.describe_heading()
+        if s.mode == .Hud && s.work.doc.frame_of(s.stage, s.element) is .Some(f) {
+            v.text("where", "X ${f.x}  Y ${f.y}  W ${f.w}  H ${f.h}", digits)
+        }
+    }
+    // Each entry scrolls from its own top.
+    v.scroll(if s.mode == .Hud { "of-${s.element.title()}" } else { "of-cross" }, ui.Box { h: .Fill, pad: ui.Insets { left: PAD, top: 0.0, right: PAD, bottom: 16.0 }, gap: 14.0 }) { mut v =>
+        if s.mode == .Hud { hud_inspector(mut v, s) } else { crosshair_inspector(mut v, s) }
+    }
 }
 
 priv fn shortcuts(mut v: ui.View<Msg>, s: State) {
@@ -68,7 +96,9 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: State) {
     v.key(.Char { ch: 's' }, cmd, .Install)
     v.key(.Char { ch: '1' }, cmd, .Show(.Hud))
     v.key(.Char { ch: '2' }, cmd, .Show(.Crosshair))
-    if s.mode != .Hud || s.dialog != .None || s.menu != .None { return }
+    if s.dialog != .None || s.menu != .None { return }
+    v.key(.Tab, ui.Mods {}, .Panels)
+    if s.mode != .Hud { return }
     v.key(.Char { ch: '\'' }, cmd, .ShowGrid(!s.grid))
     let arrows: [(ui.KeyIn, i64, i64); 4] = [(.Left, -1, 0), (.Right, 1, 0), (.Up, 0, -1), (.Down, 0, 1)]
     for i in 0..4u64 {
@@ -76,26 +106,6 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: State) {
         v.key(key, ui.Mods {}, .Nudge { dx, dy, far: false })
         v.key(key, ui.Mods { shift: true }, .Nudge { dx, dy, far: true })
     }
-}
-
-/// Above the stage: what is picked and where it sits, then the grid.
-priv fn tools(mut v: ui.View<Msg>, s: State) {
-    let p = palette()
-    let quiet = quiet_style(mut v)
-    if s.mode == .Crosshair {
-        v.text("hint", "256 × 256, drawn at 32 × 32 in the game", quiet)
-        return
-    }
-    let strong = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
-    let digits = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(p.quiet) })
-    v.text("name", s.element.title(), strong)
-    if s.work.doc.frame_of(s.stage, s.element) is .Some(f) {
-        v.text("where", "X ${f.x}   Y ${f.y}   W ${f.w}   H ${f.h}", digits)
-    }
-    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
-    toggle_button(mut v, "grid", "Grid", s.grid, .ShowGrid(!s.grid))
-    toggle_button(mut v, "snap", "Snap", s.snap, .Snap(!s.snap))
-    segments(mut v, "size", "Grid size", ["4", "8", "16", "32"], s.grid_size, .None) { i => .GridSize(i) }
 }
 
 /// The starting points: presets first, then installed packs.
@@ -114,28 +124,57 @@ priv fn source_message(s: State, i: u64) -> Msg {
     }
 }
 
+/// One floating capsule of the top row.
+priv fn capsule(mut v: ui.View<Msg>, key: str, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    glass(mut v, key, .Capsule, ui.Box { w: .Hug, h: .Fixed { pt: BAR_H } }) { mut v =>
+        v.row("row", ui.Box { w: .Hug, h: .Fill, align: .Center, gap, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => body(mut v) }
+    }
+}
+
 priv fn toolbar(mut v: ui.View<Msg>, s: State) {
-    let quiet = quiet_style(mut v)
-    segments(mut v, "mode", "Studio", ["HUD", "Crosshair"], if s.mode == .Hud { 0 } else { 1 }, .None) { i => .Show(if i == 0 { .Hud } else { .Crosshair }) }
-    icon_button(mut v, "undo", "arrow.uturn.backward", "Undo", "Undo  ⌘Z", false, !s.undo.is_empty(), 30.0, .Undo)
-    icon_button(mut v, "redo", "arrow.uturn.forward", "Redo", "Redo  ⇧⌘Z", false, !s.redo.is_empty(), 30.0, .Redo)
-    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+    if !s.sidebar {
+        capsule(mut v, "show-side", 0.0) { mut v => icon_button(mut v, "side", "sidebar.left", "Show the sidebar", "Show Sidebar", false, true, 24.0, .ShowSidebar(true)) }
+    }
+    capsule(mut v, "mode", 0.0) { mut v =>
+        segments(mut v, "mode", "Studio", ["HUD", "Crosshair"], if s.mode == .Hud { 0 } else { 1 }, .None, .Bare) { i => .Show(if i == 0 { .Hud } else { .Crosshair }) }
+    }
+    capsule(mut v, "history", 2.0) { mut v =>
+        icon_button(mut v, "undo", "arrow.uturn.backward", "Undo", "Undo  ⌘Z", false, !s.undo.is_empty(), 24.0, .Undo)
+        icon_button(mut v, "redo", "arrow.uturn.forward", "Redo", "Redo  ⇧⌘Z", false, !s.redo.is_empty(), 24.0, .Redo)
+    }
     if s.mode == .Hud {
-        v.text("from", "Open", quiet)
-        let names = source_names(s)
-        let now: Option<u64> = .None
-        for i in 0..names.len() { if names[i] == s.source { now = .Some(i) } }
-        v.col("source", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
-            ui.kit.select(mut v, "pick", s.source, names, now, s.menu == .Source, .Dark, .Open(.Source)) { i => source_message(s, i) }
+        capsule(mut v, "grid", 6.0) { mut v =>
+            toggle_button(mut v, "grid", "Grid", s.grid, .ShowGrid(!s.grid))
+            toggle_button(mut v, "snap", "Snap", s.snap, .Snap(!s.snap))
+            rule(mut v, "rule")
+            segments(mut v, "size", "Grid size", ["4", "8", "16", "32"], s.grid_size, .None, .Bare) { i => .GridSize(i) }
         }
-        let why = bad_name(s.name)
-        v.text("as", "Name", quiet)
-        let st = field_look(mut v, why is .Some(_))
-        v.field("name", "HUD name", s.name, ui.FieldSpec { w: .Fixed { pt: 160.0 }, style: st }) { move text => .Name(move text) }
-        if why is .Some(_) { warning(mut v, "why", name_hint(s.name)) }
-        button(mut v, "install", "Install to Quetoo", .Main, why is .None, .Install)
-    } else {
-        slot_controls(mut v, s)
+    }
+    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+    let ready = if s.mode == .Hud { bad_name(s.name) is .None } else { slot_note(s).1 }
+    capsule(mut v, "pack", 6.0) { mut v => if s.mode == .Hud { pack_controls(mut v, s) } else { slot_controls(mut v, s) } }
+    // Drawn with the panes, so its blue doesn't shine through the glass beside it.
+    let above = v.style(ui.Style { overlay: true, blocks_input: false, radius: 14.0, shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: 0.28 })
+    v.stack("go", ui.Box { w: .Hug, h: .Hug, style: above }) { mut v => button(mut v, "install", "Install", .Main, ready, .Install) }
+    capsule(mut v, "show-inspect", 0.0) { mut v =>
+        let (name, tip) = if s.inspector { ("Hide the inspector", "Hide Inspector") } else { ("Show the inspector", "Show Inspector") }
+        icon_button(mut v, "inspect", "sidebar.right", name, tip, s.inspector, true, 24.0, .ShowInspector(!s.inspector))
+    }
+}
+
+/// The pack to start from, and the name it is installed under.
+priv fn pack_controls(mut v: ui.View<Msg>, s: State) {
+    let names = source_names(s)
+    let now: Option<u64> = .None
+    for i in 0..names.len() { if names[i] == s.source { now = .Some(i) } }
+    drop_down(mut v, "source", "Start from", s.source, names, now, s.menu == .Source, 158.0, .Bare, .Open(.Source)) { i => source_message(s, i) }
+    rule(mut v, "rule")
+    let why = bad_name(s.name)
+    let st = bare_field(mut v)
+    v.stack("name", ui.Box { w: .Fixed { pt: 132.0 }, h: .Fill }) { mut v =>
+        v.field("name", "HUD name", s.name, ui.FieldSpec { w: .Fill, h: .Fill, style: st }) { move text => .Name(move text) }
+        v.on_key(.Tab, ui.Mods {}, .Stay)
+        if why is .Some(_) { hang_note(mut v, "why", name_hint(s.name)) }
     }
 }
 
@@ -158,43 +197,80 @@ pub fn slot_note(s: State) -> (str, bool) {
 }
 
 priv fn slot_controls(mut v: ui.View<Msg>, s: State) {
-    let quiet = quiet_style(mut v)
+    let quiet = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), text_trim: .Cap, color: .Some(palette().quiet) })
     let (text, ok) = slot_note(s)
-    v.text("label", "Slot", quiet)
-    let st = field_look(mut v, !ok)
-    v.field("slot", "Crosshair slot, 1 to 100", s.slot, ui.FieldSpec { w: .Fixed { pt: 56.0 }, style: st }) { move t => .Slot(move t) }
-    if ok { v.text("state", text, quiet) } else { warning(mut v, "state", text) }
+    v.spacer("lead", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+    v.text_box("label", "Slot", .Hug, .Fill, quiet)
+    let st = bare_field(mut v)
+    v.stack("slot", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fill }) { mut v =>
+        v.field("slot", "Crosshair slot, 1 to 100", s.slot, ui.FieldSpec { w: .Fill, h: .Fill, style: st }) { move t => .Slot(move t) }
+        v.on_key(.Tab, ui.Mods {}, .Stay)
+        if !ok { hang_note(mut v, "why", text) }
+    }
+    if ok { v.text_box("state", text, .Hug, .Fill, quiet) }
     let used = parse_slot(s.slot) is .Some(n) && s.slots.state(n) == .Svg
-    button(mut v, "open", "Open", .Plain, used, .OpenSlot)
-    button(mut v, "install", "Install to Quetoo", .Main, ok, .Install)
+    if used { small_button(mut v, "open", "Open", .OpenSlot) } else { v.spacer("tail", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 }) }
 }
 
 /// A sidebar row: its text is centred on its capitals, in the middle of the highlight.
-priv fn row_look(mut v: ui.View<Msg>, on: bool, dim: bool, inset: f32) -> ui.StyleId {
+priv fn row_look(mut v: ui.View<Msg>, on: bool, dim: bool, inset: f32, radius: f32) -> ui.StyleId {
     let p = palette()
     v.style(ui.Style {
         font: ui.Font.sized(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), text_trim: .Cap,
-        // A step lighter than elsewhere: the sidebar material can be mid grey.
-        color: .Some(if dim { ui.Color.from_rgb(0xa2a2aa, 1.0) } else if on { p.text } else { ui.Color.from_rgb(0xd4d4da, 1.0) }), hover_color: .Some(p.text),
-        bg: .Some(if on { white(0.045) } else { ui.Color.clear() }), hover_bg: .Some(white(if on { 0.045 } else { 0.02 })), radius: 7.0,
-        pad: ui.Insets { left: inset, top: 0.0, right: 34.0, bottom: 0.0 },
+        color: .Some(if dim { p.faint } else if on { p.text } else { p.soft }), hover_color: .Some(p.text),
+        bg: .Some(if on { p.raised } else { ui.Color.clear() }), hover_bg: .Some(if on { p.raised } else { p.hover }), radius, squircle: true,
+        pad: ui.Insets { left: inset, top: 0.0, right: 30.0, bottom: 0.0 },
     })
 }
 
+/// The picture beside an entry.
+priv fn Element.symbol(e: Element) -> str {
+    match e {
+        .Screen => "rectangle.dashed"
+        .AllText => "textformat"
+        .Vitals => "waveform.path.ecg"
+        .Health => "heart.fill"
+        .Armor => "shield.fill"
+        .Ammo => "bolt.fill"
+        .Timer => "clock"
+        .Scores => "chart.bar.fill"
+        .Frags => "scope"
+        .Deaths => "xmark"
+        .TeamScores => "person.2.fill"
+        .ItemTimers => "timer"
+        .Powerups => "sparkles"
+        .WeaponBar => "square.grid.3x1.below.line.grid.1x2"
+        .Pickup => "tray.and.arrow.down"
+        .TargetName => "tag"
+        .Fps => "speedometer"
+        .Ping => "wifi"
+    }
+}
+
+priv const ROW_H: f32 = 28.0
+
 priv fn widget_list(mut v: ui.View<Msg>, s: State) {
+    let p = palette()
     for i in 0..ELEMENTS.len() {
         let e = ELEMENTS[i]
         if !s.work.doc.has(e) { continue }
         let shown = s.work.doc.shows(e)
-        let st = row_look(mut v, s.element == e, !shown, if e.nested() { 26.0 } else { 10.0 })
-        // One highlight across the row, with the eye on top of it.
-        v.stack_at("entry", i, ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
+        let on = s.element == e
+        // A widget's symbol starts where its group's name does.
+        let lead: f32 = if e.nested() { 34.0 } else { 10.0 }
+        let st = row_look(mut v, on, !shown, lead + 24.0, 9.0)
+        // One highlight across the row, with the symbol and the eye on top of it.
+        v.stack_at("entry", i, ui.Box { h: .Fixed { pt: ROW_H } }) { mut v =>
             v.button_box("pick", e.title(), .Fill, .Fill, st, .Pick(e))
-            if s.element == e { v.describe(ui.SELECTED, "") }
+            if on { v.describe(ui.SELECTED, "") }
+            v.row("art", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.system_symbol("s", e.symbol(), 16.0, 12.0, 2u8, .Color { color: if !shown { p.faint } else if on { p.text } else { p.quiet } })
+            }
             if e.optional() {
                 v.row("side", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                     let name = if shown { "Hide ${e.title()}" } else { "Show ${e.title()}" }
-                    icon_button(mut v, "eye", if shown { "eye" } else { "eye.slash" }, name, "", false, true, 24.0, .Toggle(e))
+                    icon_button_in(mut v, "eye", if shown { "eye" } else { "eye.slash" }, name, "", false, true, 22.0, if shown && !on { white(0.2) } else { p.soft }, .Toggle(e))
                 }
             }
         }
@@ -204,7 +280,7 @@ priv fn widget_list(mut v: ui.View<Msg>, s: State) {
 priv fn shape_list(mut v: ui.View<Msg>, s: State) {
     for i in 0..SHAPES.len() {
         let on = s.work.cross.shape == SHAPES[i]
-        let st = row_look(mut v, on, false, 52.0)
+        let st = row_look(mut v, on, false, 52.0, 10.0)
         v.stack_at("shape", i, ui.Box { h: .Fixed { pt: 44.0 } }) { mut v =>
             v.button_box("pick", SHAPES[i].title(), .Fill, .Fill, st, .PickShape(SHAPES[i]))
             if on { v.describe(ui.SELECTED, "") }
@@ -222,25 +298,24 @@ priv fn shape_list(mut v: ui.View<Msg>, s: State) {
 priv fn dock(mut v: ui.View<Msg>, s: State) {
     let back: u64 = 0
     for i in 0..4u64 { if BACKDROPS[i] == s.backdrop { back = i } }
-    segments(mut v, "back", "Backdrop", ["Dark", "Arena", "Bright", "Enemy"], back, .None) { i => .SetBackdrop(BACKDROPS[i]) }
+    segments(mut v, "back", "Backdrop", ["Dark", "Arena", "Bright", "Enemy"], back, .None, .Bare) { i => .SetBackdrop(BACKDROPS[i]) }
     rule(mut v, "rule-1")
     if s.mode == .Crosshair {
-        segments(mut v, "zoom", "Zoom", ["1x", "4x", "10x"], s.zoom, .None) { i => .Zoom(i) }
+        segments(mut v, "zoom", "Zoom", ["1x", "4x", "10x"], s.zoom, .None, .Bare) { i => .Zoom(i) }
         return
     }
-    let scenes: [Scene; 4] = [.Everything, .LowVitals, .Spawn, .TeamGame]
     let at: u64 = 0
-    for i in 0..4u64 { if scenes[i] == s.scene { at = i } }
-    segments(mut v, "scene", "HUD state", ["All", "Low", "Spawn", "Teams"], at, .None) { i => .SetScene(scenes[i]) }
+    for i in 0..SCENES.len() { if SCENES[i] == s.scene { at = i } }
+    segments(mut v, "scene", "HUD state", ["All", "Low", "Spawn", "Spectating", "Teams"], at, .None, .Bare) { i => .SetScene(SCENES[i]) }
     rule(mut v, "rule-2")
-    segments(mut v, "screen", "Screen", ["720p", "900p", "1080p", "1440p", "4K"], s.screen, .None) { i => .SetScreen(i) }
+    segments(mut v, "screen", "Screen", ["720p", "900p", "1080p", "1440p", "4K"], s.screen, .None, .Bare) { i => .SetScreen(i) }
 }
 
 priv fn dialogs(mut v: ui.View<Msg>, s: State) {
     let quiet = quiet_style(mut v)
     match s.dialog {
         .None => {}
-        .Installed { title, path, command } => ui.kit.dialog(mut v, "dialog", true, title, .Dark, .Close) { mut v =>
+        .Installed { title, path, command } => sheet(mut v, title) { mut v =>
             v.text("say", "Paste this into the Quetoo console to load it:", quiet)
             command_box(mut v, "cmd", command, s.copied, .Main)
             note(mut v, "path", path)
@@ -249,26 +324,46 @@ priv fn dialogs(mut v: ui.View<Msg>, s: State) {
                 button(mut v, "done", "Done", .Plain, true, .Close)
             }
         }
-        .ReplacePack => ui.kit.dialog(mut v, "dialog", true, "Replace ${s.name}?", .Dark, .Close) { mut v =>
+        .ReplacePack => sheet(mut v, "Replace ${s.name}?") { mut v =>
             v.text("say", "A HUD with this name is already installed. Its files are kept as hud.json.bak and hud.css.bak.", quiet)
             confirm_row(mut v, "Replace HUD")
         }
-        .ReplaceCrosshair => ui.kit.dialog(mut v, "dialog", true, "Replace crosshair ${s.slot}?", .Dark, .Close) { mut v =>
+        .ReplaceCrosshair => sheet(mut v, "Replace crosshair ${s.slot}?") { mut v =>
             v.text("say", "This slot already has a crosshair. A file it replaces is kept in hud-studio-backup.", quiet)
             confirm_row(mut v, "Replace Crosshair")
         }
-        .Problems { lines } => ui.kit.dialog(mut v, "dialog", true, "Not installed", .Dark, .Close) { mut v =>
+        .Problems { lines } => sheet(mut v, "Not installed") { mut v =>
             v.text("say", "Quetoo can't load this HUD yet:", quiet)
             v.scroll("lines", ui.Box { h: .Fixed { pt: 220.0 }, gap: 8.0 }) { mut v =>
                 for i in 0..lines.len() { v.item(i, lines[i], ui.Font.sized(12.0, ui.FACE_REGULAR)) }
             }
             v.row("end", ui.Box { h: .Hug, justify: .End }) { mut v => button(mut v, "done", "Close", .Main, true, .Close) }
         }
-        .Failed { reason } => ui.kit.dialog(mut v, "dialog", true, "That didn't work", .Dark, .Close) { mut v =>
+        .Failed { reason } => sheet(mut v, "That didn't work") { mut v =>
             v.text("say", reason, quiet)
             v.row("end", ui.Box { h: .Hug, justify: .End }) { mut v => button(mut v, "done", "Close", .Main, true, .Close) }
         }
-        .Fonts => ui.kit.dialog(mut v, "dialog", true, "Replace a Game Font", .Dark, .Close) { mut v => font_dialog(mut v, s) }
+        .Fonts => sheet(mut v, "Replace a Game Font") { mut v => font_dialog(mut v, s) }
+    }
+}
+
+/// A dialog: the window dims, and one pane holds the question. Escape or a click outside closes it.
+priv fn sheet(mut v: ui.View<Msg>, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let dim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0, 0.5)) })
+    v.stack("dialog", ui.Box { w: .Fill, h: .Fill, style: dim }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: clear })
+        v.on_click(.Close)
+        v.decorative()
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            glass(mut v, "panel", .Sheet, ui.Box { w: .Fixed { pt: 440.0 }, h: .Hug, gap: 14.0, pad: ui.Insets.all(22.0) }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Close)
+                let st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(palette().text) })
+                v.text("title", title, st)
+                body(mut v)
+            }
+        }
     }
 }
 

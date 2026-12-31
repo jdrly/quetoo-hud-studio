@@ -12,13 +12,17 @@ Exports standard Quetoo `ui/hud/<name>/` (`hud.json` + `hud.css`) packs and `pic
 - **Edit on the canvas:** drag a widget anywhere, snap it to a 4, 8, 16 or 32 pixel grid, or nudge it with the arrow keys
   (one pixel, or one grid step with Shift). Pick a group in the sidebar to move it as one. A moved widget holds on to its nearest
   screen edge, so it keeps its place at every resolution up to 4K.
+- **The HUD fills the window:** the sidebar, inspector and controls are glass panes floating over the scene. Press Tab to fold both
+  side panels away, or fold one with its button.
+- **Nothing gets lost:** the HUD and crosshair you are working on are saved as you go and reopen with the app.
 - **Crosshair Studio:** seven parametric shapes with a black outline, previewed in any color over dark, arena, bright and
   bright green enemy backdrops, at actual size too.
 - **Install to Quetoo:** checks the files, writes them to Quetoo's user directory, and gives you the console command that loads
   them. It asks before replacing a HUD or crosshair, and keeps a backup.
 
 Everything is written to `~/Library/Application Support/WickedOldGames/Quetoo/default/`. Replaced HUD files stay beside the new
-ones as `.bak`, and replaced crosshairs go to `hud-studio-backup/`.
+ones as `.bak`, and replaced crosshairs go to `hud-studio-backup/`. The unfinished draft is kept apart from the game, in
+`~/Library/Application Support/Quetoo HUD Studio/draft.json`.
 
 ## Build
 
@@ -31,6 +35,12 @@ open "build/Quetoo HUD Studio.app"
 
 `scripts/check.sh` runs every check that needs no window. `scripts/verify-quetoo.sh` installs sample packs into a scratch folder,
 loads each one in a real local Quetoo, and with ImageMagick installed also checks that dragged widgets sit on the exact pixel.
+
+To try a build without touching your own work, give it scratch folders:
+
+```sh
+open -n "build/Quetoo HUD Studio.app" --args --user-dir /tmp/qhs-user --draft-dir /tmp/qhs-draft
+```
 
 See [docs/blood-macos-setup.md](docs/blood-macos-setup.md) for installing Blood, signing and notarizing.
 

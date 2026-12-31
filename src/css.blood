@@ -1,7 +1,7 @@
 /// The ObjectivelyMVC stylesheet subset: parsing, selector matching and deterministic output.
 namespace hud_studio
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Rgba { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0, pub a: u8 = 0 }
 
 priv const HEX: str = "0123456789abcdef"
@@ -55,13 +55,13 @@ pub fn parse_hex(text: str) -> Option<Rgba> {
     .Some(Rgba { r: out[0], g: out[1], b: out[2], a: out[3] })
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Decl { pub name: str, pub value: str }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Rule { pub selectors: Vec<str>, pub decls: Vec<Decl> }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Sheet { pub rules: Vec<Rule> = [] }
 
 /// A stylesheet and every syntax fault Quetoo would drop or misread without saying so.

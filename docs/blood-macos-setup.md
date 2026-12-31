@@ -89,6 +89,36 @@ AppKit supplies the window, menu bar, clipboard and accessibility.
 Add packages with `blood pkg add NAME`, for example `svg`, `image`, `color` or `ui.desktop`.
 A scratch program rendered an SVG, encoded and decoded it as PNG, uploaded it and drew it beside text in a font loaded from a file.
 
+## Glass, blur and window chrome
+
+Audited in the `pkg/ui` 0.0.28 source (`style.blood`, `gpu/encode.blood`, `mac/shell_mac.m`, `mac/metal_mac.m`) and tried in the
+app. To read it, run `blood show ui.Style`, which prints where the package is unpacked.
+
+| Need | What Blood has | Used for |
+|---|---|---|
+| `NSGlassEffectView` | `Window.set_glass(ui.GlassKnobs)`: behind the whole window, regular or clear, tinted. Before macOS 26 it falls back to `NSVisualEffectView`. | The window's backing, under the stage |
+| Behind-window `NSVisualEffectView` | `GlassKnobs.frost_opacity`, `Toolbar.Unified { sidebar_w }`, `Style.vibrancy` | Not used: the scene fills the window |
+| Blur of what is under a pane | `Style.frost` with `overlay: true`: a wide Gaussian, bent at the rim like thick glass | Every floating pane |
+| Lit glass surface | `Style.glass` (`.Surface`, `.Pill`) and `glass_rim`: rim light, edge glow, sheen, corner catch-light, wash, prism | Every floating pane |
+| Transparent title bar | Always on: `fullSizeContentView`, hidden title, native window buttons. `Toolbar.Unified` centers the buttons 26 points down. | The top row |
+| Overlays | `Style.overlay` in a `v.stack`; `blocks_input` makes one modal | Panes, menus, dialogs |
+| Shape and depth | `corners: .Squircle` or `.Capsule`, `shadow_*`, two-stop `gradient`, `clip_children` with a radius | Panes, stage |
+| Motion | `v.spring(name, target, motion.SETTLE)`, which honors Reduce Motion | Folding panels |
+
+What it lacks, and what the studio does instead (`src/glass.blood`):
+
+- **No native glass per view.** `NSGlassEffectView` only sits behind the whole window. Panes use `frost` and `glass`, drawn by Metal.
+- **`frost` sees only the base layer.** Other overlays under a pane are not blurred, they show through sharp. Menus and dialogs,
+  which open over panes, therefore have a solid fill. Even 98% lets text ghost through, because blending is linear.
+- **At most eight frosted panes a frame.** Later ones draw without blur, without a warning.
+- **A glass surface has no shadow.** Its shadow values carry the rim light, so the shadow is a separate box around it.
+- **Later nodes draw on top,** within the overlay layer too. Declare a menu after the rows it covers.
+- **No blur filter for images and no radial gradient.** The out-of-focus scene is resampled down and up once, when the app starts.
+- **No multi-stop gradients.** Stack two-stop ones.
+- **`v.key(.Tab, ..)` replaces focus traversal.** Shift+Tab still moves focus, and each text field answers Tab itself.
+- **`--headless-render` shows the blur and glass** but not `set_glass` or the window buttons. Check those with a window capture.
+- **The test font is narrower than the real one.** For a row that has to fit, add up real label widths, as the dock test does.
+
 ## Limits to design around
 
 **Rendering**
@@ -117,13 +147,14 @@ A scratch program rendered an SVG, encoded and decoded it as PNG, uploaded it an
 - **`ui.run` exposes no window handle,** so it cannot upload images or load fonts, and sets no minimum window size.
   The app uses `ui.app.Runner`: `Runner.font`, a `min` size, and `Runner.with_window` for image uploads and the clipboard.
 - **`on` stays pure.** It queues an `Effect`, and the loop around `Runner.next` carries it out, then calls `invalidate_all`.
-- **Let macOS place the traffic lights:** open the window with `Toolbar.Unified { sidebar_w }` and keep a 52 point bar. Leave the
-  sidebar unpainted, and the native sidebar material shows through. `--headless-render` shows neither.
+- **Let macOS place the traffic lights:** open the window with `Toolbar.Unified`, and center the top row 26 points down.
 - **Center a label with `text_trim: .Cap`** and equal padding above and below. One-sided padding pushes it off center.
 - **`ui.kit` uses fixed colours and fixed segment widths.** The studio's own controls are in `src/controls.blood`.
 - **A drag follows its node's key.** Key grab areas by what they stand for, not by an index that changes when things move.
 - **`Env.arg(0)` is the first argument, not the program.** Find the bundle with `std.sys.Process.self_path`. Runs started from the
   checkout hide this mistake, so test with `open` or from `/`.
+- **`Runner.next` sleeps until something happens.** For work that has to run soon, such as saving the draft, shorten
+  `set_idle_wait_ms` while it waits.
 - **A field shows the value it is given.** If `on` rejects half-typed text, the field snaps back, so keep a draft in the state.
 - **`v.text` paints no `bg` or `border`.** Put it in a styled box.
 - **The menu bar is fixed:** App, Edit, View and Window. There is no File menu, so Open, Save and Export need in-window

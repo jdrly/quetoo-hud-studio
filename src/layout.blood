@@ -226,7 +226,12 @@ pub enum Icon {
 
 /// The game state the preview pretends to be in.
 @derive(Copy, Eq, Show)
-pub enum Scene { Everything, LowVitals, Spawn, TeamGame }
+pub enum Scene { Everything, LowVitals, Spawn, Spectating, TeamGame }
+
+pub const SCENES: [Scene; 5] = [.Everything, .LowVitals, .Spawn, .Spectating, .TeamGame]
+
+/// Nothing carried and nothing just picked up: a fresh spawn, or a free spectator.
+priv fn Scene.bare(s: Scene) -> bool { s == .Spawn || s == .Spectating }
 
 /// A widget as Quetoo builds it at run time, with template children and live values.
 pub struct Live {
@@ -285,15 +290,16 @@ priv fn fill_stat(mut st: Stage, me: u64, n: Node, scene: Scene) {
     let low = scene == .LowVitals
     let (value, ink, icon) = match stat {
         "armor" => {
-            let v: i64 = if scene == .Spawn { 0 } else if low { 20 } else { 100 }
+            let v: i64 = if scene.bare() { 0 } else if low { 20 } else { 100 }
             (v, vital_ink(v, 50, 25), if low { Icon.ArmorLow } else { Icon.Armor })
         }
         "ammo" => {
-            let v: i64 = if scene == .Spawn { 0 } else if low { 3 } else { 45 }
+            let v: i64 = if scene.bare() { 0 } else if low { 3 } else { 45 }
             (v, vital_ink(v, 0, 10), Icon.Rocket)
         }
         _ => {
-            let v: i64 = if low { 18 } else if scene == .Spawn { 100 } else { 125 }
+            // The server sends spectators no health, and an empty stat hides itself.
+            let v: i64 = if low { 18 } else if scene == .Spectating { 0 } else if scene == .Spawn { 100 } else { 125 }
             // The icons Quetoo picks at these values.
             (v, vital_ink(v, 75, 25), if low { Icon.HealthLow } else if v > 100 { Icon.Mega } else { Icon.Health })
         }
@@ -313,6 +319,8 @@ priv fn fill_counter(mut st: Stage, me: u64, n: Node, scene: Scene) {
         "TimeView" => "7:42"
         "FpsView" => "240"
         "PingView" => if scene == .LowVitals { "184" } else { "32" }
+        // A free spectator has no counts of its own.
+        "CounterView" if scene == .Spectating => " "
         _ => match n.word("stat") {
             "deaths" => "9"
             _ => "17"
@@ -353,14 +361,15 @@ priv fn fill_powerup(mut st: Stage, me: u64, n: Node, scene: Scene) {
     } else {
         0
     }
-    st.nodes[me].gone = seconds == 0 || scene == .Spawn
+    // Item timers run for spectators too.
+    st.nodes[me].gone = seconds == 0 || scene == .Spawn || (scene == .Spectating && !timer)
     icon_child(mut st, me, icon, 1.0)
     let ink = if seconds < 5 { RED } else { WHITE }
     let _ = text_child(mut st, me, "value", ["number"], std.text.show(seconds), .Some(ink))
 }
 
 priv fn fill_weapon_bar(mut st: Stage, me: u64, scene: Scene) {
-    st.nodes[me].gone = scene == .Spawn
+    st.nodes[me].gone = scene.bare()
     let _ = text_child(mut st, me, "", [], "Rocket Launcher", .None)
     let slots = grow(mut st, me, Live { class: "StackView" })
     // Every weapon, which is the longest the bar gets.
@@ -381,6 +390,7 @@ priv fn build(mut st: Stage, t: Tree, ix: u64, parent: u64, scene: Scene) {
     let n = t.nodes[ix]
     if n.off { return }
     let me = grow(mut st, parent, Live { class: n.class.clone(), id: n.id.clone(), classes: n.classes.clone(), source: ix })
+    if parent == NONE && scene == .Spectating { st.nodes[me].classes.push("spectating") }
     let style = n.inlet("style")
     if !style.is_empty() {
         let v = std.json.Value.parse(style) catch { std.json.Bad { .. } => std.json.Value.Null }
@@ -400,19 +410,23 @@ priv fn build(mut st: Stage, t: Tree, ix: u64, parent: u64, scene: Scene) {
     } else {
         match n.class {
             "PickupView" => {
-                st.nodes[me].gone = scene == .Spawn
+                st.nodes[me].gone = scene.bare()
                 icon_child(mut st, me, .Mega, 1.0)
                 let _ = text_child(mut st, me, "name", [], "Mega Health", .None)
             }
             "WeaponBarView" => fill_weapon_bar(mut st, me, scene)
             "TargetNameView" => {
                 st.nodes[me].text = "Enforcer"
-                st.nodes[me].gone = scene == .Spawn
+                st.nodes[me].gone = scene.bare()
                 if scene == .TeamGame { st.nodes[me].ink = .Some(Rgba { r: 80, g: 140, b: 255, a: 255 }) }
             }
             "Text" => st.nodes[me].text = n.word("text")
+            "SpectatorView" => {
+                st.nodes[me].text = "Spectating"
+                st.nodes[me].gone = scene != .Spectating
+            }
             // Only shown at moments the preview doesn't act out.
-            "RespawnTimerView" | "CenterPrintView" | "VoteView" | "SpectatorView" | "ChaseView" | "BlendView"
+            "RespawnTimerView" | "CenterPrintView" | "VoteView" | "ChaseView" | "BlendView"
             | "TeamBannerView" => st.nodes[me].gone = true
             _ => {}
         }

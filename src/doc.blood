@@ -1,7 +1,7 @@
 /// A HUD being edited: its widget tree and stylesheet, and the parts the inspector can reach.
 namespace hud_studio
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Doc { pub tree: Tree = Tree {}, pub sheet: Sheet = Sheet {} }
 
 /// The entries of the widget list.

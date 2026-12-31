@@ -55,10 +55,10 @@ pub fn type_weight(class: str) -> u64 {
 }
 
 /// An inlet the studio carries through unread, as raw JSON.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Inlet { pub key: str, pub json: str }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Node {
     pub class: str = "View"
     pub id: str = ""
@@ -71,7 +71,7 @@ pub struct Node {
 }
 
 /// An arena of widgets; index 0 is the root.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Tree { pub nodes: Vec<Node> = [] }
 
 @derive(Eq, Show)

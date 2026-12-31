@@ -1,17 +1,15 @@
 /// The studio's own controls and colours: one look for every button, segment, slider and switch.
 namespace hud_studio
 
-/// The window's colours. Surfaces step up in lightness from the canvas to raised controls.
+/// Colours for controls on glass. Surfaces are thin layers of white, so the stage shows through them.
 pub struct Palette {
-    pub canvas: ui.Color
-    pub panel: ui.Color
-    pub group: ui.Color
     pub well: ui.Color
     pub raised: ui.Color
     pub hover: ui.Color
     pub line: ui.Color
     pub edge: ui.Color
     pub text: ui.Color
+    pub soft: ui.Color
     pub quiet: ui.Color
     pub faint: ui.Color
     pub accent: ui.Color
@@ -19,12 +17,12 @@ pub struct Palette {
 
 priv fn white(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha) }
 
+/// The toolkit blends linear light, where a little white goes a long way.
 pub fn palette() -> Palette {
     Palette {
-        canvas: ui.Color.from_rgb(0x151517, 1.0), panel: ui.Color.from_rgb(0x212124, 1.0), group: ui.Color.from_rgb(0x2a2a2e, 1.0),
-        well: ui.Color.from_rgb(0x18181a, 1.0), raised: ui.Color.from_rgb(0x4a4a50, 1.0), hover: white(0.035),
-        line: ui.Color.from_rgb(0x38383d, 1.0), edge: ui.Color.from_rgb(0x55555c, 1.0), text: ui.Color.from_rgb(0xf2f2f5, 1.0),
-        quiet: ui.Color.from_rgb(0xb0b0b8, 1.0), faint: ui.Color.from_rgb(0x82828b, 1.0), accent: ui.Color.from_rgb(0x1f6fe5, 1.0),
+        well: white(0.022), raised: white(0.08), hover: white(0.035), line: white(0.045), edge: white(0.11),
+        text: ui.Color.from_rgb(0xf5f5f7, 1.0), soft: ui.Color.from_rgb(0xe4e4ea, 1.0), quiet: ui.Color.from_rgb(0xd2d2d9, 1.0),
+        faint: ui.Color.from_rgb(0x9d9da6, 1.0), accent: ui.Color.from_rgb(0x1f6fe5, 1.0),
     }
 }
 
@@ -39,36 +37,51 @@ priv fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, enab
     let p = palette()
     let bg = match look { .Main => p.accent, .Plain => p.raised, .Quiet => ui.Color.clear() }
     let base = ui.Style {
-        font: label_font(13.0, ui.FACE_MEDIUM), text_trim: .Cap, color: .Some(p.text), bg: .Some(bg), radius: 7.0,
+        font: label_font(13.0, ui.FACE_MEDIUM), text_trim: .Cap, color: .Some(p.text), bg: .Some(bg), radius: 14.0,
         pad: ui.Insets.xy(14.0, 0.0), opacity: if enabled { 1.0 } else { 0.4 },
     }
     if !enabled {
         let _ = move msg
         // Plain text paints no background, so the shape is a box around it.
-        let shape = v.style(ui.Style { bg: .Some(bg), radius: 7.0, opacity: 0.4, pad: ui.Insets.zero() })
+        let shape = v.style(ui.Style { bg: .Some(bg), radius: 14.0, opacity: 0.4, pad: ui.Insets.zero() })
         let ink = v.style(ui.Style { opacity: 1.0, bg: .None, ..base })
-        v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, style: shape }) { mut v =>
+        v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, style: shape }) { mut v =>
             v.describe(ui.DISABLED, "")
             v.text_box("label", label, .Hug, .Fill, ink)
         }
         return
     }
     let st = v.style(ui.Style {
-        hover_bg: .Some(if look == .Quiet { p.line } else { ui.Color.over_srgb(bg, white(1.0), 0.1) }),
-        pressed_bg: .Some(if look == .Quiet { p.raised } else { ui.Color.over_srgb(bg, ui.Color.from_rgb(0, 1.0), 0.15) }),
+        hover_bg: .Some(if look == .Main { ui.Color.over_srgb(bg, white(1.0), 0.1) } else if look == .Quiet { p.hover } else { white(0.15) }),
+        pressed_bg: .Some(if look == .Main { ui.Color.over_srgb(bg, ui.Color.from_rgb(0, 1.0), 0.15) } else { p.raised }),
         ..base
     })
-    v.button_box(key, label, .Hug, .Fixed { pt: 30.0 }, st, move msg)
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
 }
 
-/// A square button with a symbol. Its name shows on hover, and `on` keeps it lit.
+/// A text button inside a capsule.
+priv fn small_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let p = palette()
+    let st = v.style(ui.Style {
+        font: label_font(12.0, ui.FACE_MEDIUM), text_trim: .Cap, radius: 12.0, pad: ui.Insets.xy(10.0, 0.0),
+        bg: .Some(p.raised), hover_bg: .Some(white(0.15)), color: .Some(p.text),
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 24.0 }, st, move msg)
+}
+
+/// A round button with a symbol. Its name shows on hover, and `on` keeps it lit.
 priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: str, name: str, tip: str, on: bool, enabled: bool, side: f32, move msg: Msg) {
+    icon_button_in(mut v, key, symbol, name, tip, on, enabled, side, palette().soft, move msg)
+}
+
+/// The same button with its symbol in another colour.
+priv fn icon_button_in(mut v: ui.View<Msg>, key: str, symbol: str, name: str, tip: str, on: bool, enabled: bool, side: f32, tint: ui.Color, move msg: Msg) {
     let p = palette()
     v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
         let id = v.scope_id()
         let st = v.style(ui.Style {
-            bg: .Some(if on { p.raised } else { ui.Color.clear() }), hover_bg: .Some(if on { p.raised } else { p.line }), pressed_bg: .Some(p.raised),
-            radius: 6.0, focus_for: v.scope_id().child("action"),
+            bg: .Some(if on { p.raised } else { ui.Color.clear() }), hover_bg: .Some(if on { p.raised } else { p.hover }), pressed_bg: .Some(p.raised),
+            corners: .Circle, focus_for: v.scope_id().child("action"),
         })
         if enabled {
             v.button_box("action", "", .Fill, .Fill, st, move msg)
@@ -81,8 +94,8 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: str, name: str, tip: 
         }
         v.row("art", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let tint = if !enabled { p.edge } else if on { p.text } else { p.quiet }
-            v.system_symbol("s", symbol, 18.0, 14.0, 2u8, .Color { color: tint })
+            let color = if !enabled { white(0.14) } else if on { p.text } else { tint }
+            v.system_symbol("s", symbol, 18.0, if side < 24.0 { 11.0 } else { 13.0 }, 2u8, .Color { color })
         }
         if !tip.is_empty() && v.hover_within(id) { tooltip(mut v, tip, side) }
     }
@@ -94,7 +107,7 @@ priv fn tooltip(mut v: ui.View<Msg>, text: str, below: f32) {
     let font = ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
     let w = std.f32.ceil(v.measure_text(text, font)) + 20.0
     let chip = v.style(ui.Style {
-        overlay: true, blocks_input: false, bg: .Some(p.group), border_w: 1.0, border: .Some(p.edge), radius: 6.0,
+        overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(0x2c2c31, 1.0)), border_w: 1.0, border: .Some(p.edge), radius: 8.0,
         shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.35,
     })
     let ink = v.style(ui.Style { font, text_trim: .Cap, color: .Some(p.text) })
@@ -108,26 +121,33 @@ priv fn tooltip(mut v: ui.View<Msg>, text: str, below: f32) {
 priv fn toggle_button(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let p = palette()
     let st = v.style(ui.Style {
-        font: label_font(12.0, ui.FACE_MEDIUM), text_trim: .Cap, radius: 7.0, pad: ui.Insets.xy(12.0, 0.0),
-        bg: .Some(if on { p.accent } else { p.well }), hover_bg: .Some(if on { p.accent } else { p.line }), color: .Some(if on { p.text } else { p.quiet }),
+        font: label_font(12.0, ui.FACE_MEDIUM), text_trim: .Cap, radius: 12.0, pad: ui.Insets.xy(10.0, 0.0),
+        bg: .Some(if on { p.raised } else { ui.Color.clear() }), hover_bg: .Some(if on { p.raised } else { p.hover }), color: .Some(if on { p.text } else { p.quiet }), hover_color: .Some(p.text),
     })
-    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
+    v.button_box(key, label, .Hug, .Fixed { pt: 24.0 }, st, move msg)
     v.describe_switch(on)
 }
 
+/// Whether a control brings its own faint track, or sits straight on a capsule.
+@derive(Copy, Eq, Show)
+pub enum Ground { Track, Bare }
+
+/// What a segment adds to its label's width.
+priv const SEGMENT_PAD: f32 = 16.0
+
 /// A segmented choice. Without a width each segment fits its own label, so none is ever cut short.
-priv fn segments(mut v: ui.View<Msg>, key: str, name: str, labels: [str], choice: u64, width: Option<f32>, send: |u64| -> Msg) {
+priv fn segments(mut v: ui.View<Msg>, key: str, name: str, labels: [str], choice: u64, width: Option<f32>, ground: Ground, send: |u64| -> Msg) {
     let p = palette()
-    let track = v.style(ui.Style { bg: .Some(p.well), radius: 7.0, pad: ui.Insets.all(2.0) })
-    let base = ui.Style { font: label_font(12.0, ui.FACE_MEDIUM), text_trim: .Cap, radius: 5.0, pad: ui.Insets.zero() }
+    let track = v.style(ui.Style { bg: .Some(if ground == .Track { p.well } else { ui.Color.clear() }), radius: 14.0, pad: ui.Insets.all(if ground == .Track { 2.0 } else { 0.0 }) })
+    let base = ui.Style { font: label_font(12.0, ui.FACE_MEDIUM), text_trim: .Cap, radius: 12.0, pad: ui.Insets.zero() }
     let on = v.style(ui.Style { bg: .Some(p.raised), color: .Some(p.text), ..base })
-    let off = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.line), color: .Some(p.quiet), hover_color: .Some(p.text), ..base })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, style: track }) { mut v =>
+    let off = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), color: .Some(p.quiet), hover_color: .Some(p.text), ..base })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: if ground == .Track { 28.0 } else { 24.0 } }, style: track }) { mut v =>
         v.describe_label(name)
         for i in 0..labels.len() {
             let w = match width {
                 .Some(all) => (all - 4.0) / labels.len().to_f32()
-                .None => std.f32.ceil(v.measure_text(labels[i], label_font(12.0, ui.FACE_MEDIUM))) + 24.0
+                .None => std.f32.ceil(v.measure_text(labels[i], label_font(12.0, ui.FACE_MEDIUM))) + SEGMENT_PAD
             }
             v.button_box(labels[i], labels[i], .Fixed { pt: w }, .Fixed { pt: 24.0 }, if i == choice { on } else { off }, send(i))
             if i == choice { v.describe(ui.SELECTED, "") }
@@ -157,7 +177,7 @@ priv fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, spec: ui.k
         let keys: [(ui.KeyIn, i64); 6] = [(.Left, -1), (.Down, -1), (.Right, 1), (.Up, 1), (.PageDown, -10), (.PageUp, 10)]
         for i in 0..6u64 { v.on_key(keys[i].0, ui.Mods {}, send(ui.kit.slider_step_by(value, keys[i].1, spec))) }
         let line = ui.Insets { left: 0.0, top: 10.5, right: 0.0, bottom: 0.0 }
-        let bar = v.style(ui.Style { bg: .Some(p.edge), radius: 1.5 })
+        let bar = v.style(ui.Style { bg: .Some(white(0.09)), radius: 1.5 })
         let done = v.style(ui.Style { bg: .Some(p.quiet), radius: 1.5 })
         let knob = v.style(ui.Style { bg: .Some(p.text), corners: .Circle, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.35, focus_for: owner })
         v.col("track", ui.Box { w: .Fill, h: .Fill, pad: line }) { mut v =>
@@ -187,7 +207,7 @@ priv fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg
         v.describe_switch(on)
         v.row("track", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
             v.decorative()
-            let track = v.style(ui.Style { bg: .Some(if on { p.accent } else { p.edge }), radius: 9.0, pad: ui.Insets.all(2.0) })
+            let track = v.style(ui.Style { bg: .Some(if on { p.accent } else { white(0.13) }), radius: 9.0, pad: ui.Insets.all(2.0) })
             let thumb = v.style(ui.Style { bg: .Some(p.text), corners: .Circle })
             v.row("t", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 }, justify: if on { .End } else { .Start }, style: track }) { mut v =>
                 v.rect("k", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: thumb })
@@ -199,16 +219,85 @@ priv fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg
 /// A hairline between two groups in a bar.
 priv fn rule(mut v: ui.View<Msg>, key: str) {
     let st = v.style(ui.Style { bg: .Some(palette().edge) })
-    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: st })
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 16.0 }, style: st })
     v.decorative()
 }
 
 priv fn field_look(mut v: ui.View<Msg>, bad: bool) -> ui.StyleId {
     let p = palette()
     v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR), bg: .Some(p.well), border_w: 1.0, radius: 7.0, pad: ui.Insets.xy(9.0, 6.0),
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR), bg: .Some(p.well), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(9.0, 5.0),
         border: .Some(if bad { WARN_INK } else { p.edge }), color: .Some(p.text),
     })
+}
+
+/// A field that sits straight on a capsule, which is its edge.
+priv fn bare_field(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(8.0, 6.0), color: .Some(palette().text) })
+}
+
+/// What is wrong with a field in the top row, hung under it.
+priv fn hang_note(mut v: ui.View<Msg>, key: str, text: str) {
+    let font = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+    let w = std.f32.ceil(v.measure_text(text, font)) + 24.0
+    let chip = v.style(ui.Style {
+        overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(0x33291a, 1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(0xe0ae57, 0.5)),
+        radius: 13.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.35,
+    })
+    let ink = v.style(ui.Style { font, text_trim: .Cap, color: .Some(ui.Color.from_rgb(0xf0c274, 1.0)) })
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 0.0, top: BAR_H + 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("chip", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 26.0 }, style: chip }) { mut v => v.text_box("t", text, .Fill, .Fill, ink) }
+    }
+}
+
+/// The most entries a menu shows before it scrolls.
+priv const MENU_ROWS: u64 = 14
+
+/// A button showing the current choice, with its menu under it.
+priv fn drop_down(mut v: ui.View<Msg>, key: str, name: str, label: str, options: [str], now: Option<u64>, open: bool, width: f32, ground: Ground, move toggle: Msg, pick: |u64| -> Msg) {
+    let p = palette()
+    let h: f32 = if ground == .Bare { 24.0 } else { 28.0 }
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: h } }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR), text_trim: .Cap, color: .Some(p.text), radius: h * 0.5,
+            bg: .Some(if open { p.raised } else if ground == .Bare { ui.Color.clear() } else { p.raised }), hover_bg: .Some(if ground == .Bare { p.hover } else { white(0.15) }),
+            pad: ui.Insets { left: 12.0, top: 0.0, right: 26.0, bottom: 0.0 },
+        })
+        v.button_box("action", label, .Fill, .Fill, st, move toggle)
+        v.describe_label("$name: $label")
+        if open { v.describe(ui.EXPANDED, "") }
+        v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.system_symbol("s", "chevron.up.chevron.down", 14.0, 9.0, 3u8, .Color { color: p.quiet })
+        }
+        if !open { return }
+        let shown = std.num.min<u64>(options.len(), MENU_ROWS)
+        v.col("menu", ui.Box { w: .Fixed { pt: width }, h: .Hug, pad: ui.Insets { left: 0.0, top: h + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            glass(mut v, "menu", .Menu, ui.Box { w: .Fixed { pt: if ground == .Bare { 190.0 } else { width } }, h: .Fixed { pt: shown.to_f32() * 28.0 + 10.0 } }) { mut v =>
+                v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets.all(5.0) }) { mut v =>
+                    for i in 0..options.len() { menu_row(mut v, i, options[i], now == .Some(i), pick(i)) }
+                }
+            }
+        }
+    }
+}
+
+priv fn menu_row(mut v: ui.View<Msg>, i: u64, label: str, on: bool, move msg: Msg) {
+    let p = palette()
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR), text_trim: .Cap, color: .Some(p.text), bg: .Some(ui.Color.clear()), hover_bg: .Some(p.accent),
+        radius: 8.0, squircle: true, pad: ui.Insets { left: 28.0, top: 0.0, right: 8.0, bottom: 0.0 },
+    })
+    v.stack_ix(i, ui.Box { h: .Fixed { pt: 28.0 } }) { mut v =>
+        v.button_box("item", label, .Fill, .Fill, st, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        if on {
+            v.row("tick", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.system_symbol("s", "checkmark", 14.0, 11.0, 3u8, .Color { color: p.text })
+            }
+        }
+    }
 }
 
 pub const WARN_INK: ui.Color = ui.Color { r: 0.95, g: 0.31, b: 0.28, a: 1.0 }

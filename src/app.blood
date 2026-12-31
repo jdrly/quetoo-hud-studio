@@ -114,6 +114,11 @@ priv fn upload_art(mut w: ui.Window, mut s: State, assets: str, root: str, share
             .Some(p) => w.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
             .None => ui.ImageId.none()
         })
+        let soft: Option<image.Image> = if shot is .Some(p) { ambient_of(p) } else { .None }
+        s.pictures.ambient.push(match soft {
+            .Some(p) => w.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
+            .None => ui.ImageId.none()
+        })
     }
     for i in ICONS { s.pictures.icons.push(w.upload_image(icon_pixels(i, 128, root, share), 128, 128)) }
     for c in SHAPES { s.pictures.shapes.push(w.upload_image(pixels(c.start().svg(), 64, 64), 64, 64)) }
@@ -237,7 +242,21 @@ priv fn run_window_effect(mut w: ui.Window, mut s: State, root: str, e: Effect) 
     }
 }
 
-priv fn run_app(root: str, share: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+/// The window to open: `--window 1280x680`, or a comfortable default.
+priv fn window_size(text: str) -> ui.Size {
+    let parts = text.split("x")
+    let w = int_of(parts[0]) ?? 1440
+    let h = int_of(parts[parts.len() - 1]) ?? 860
+    ui.Size { w: std.num.max<f32>(w.to_f32(), MIN_W), h: std.num.max<f32>(h.to_f32(), MIN_H) }
+}
+
+priv fn on_panels(mut s: State) {
+    s.sidebar = false
+    s.inspector = false
+}
+
+/// `drafts` is where the work in progress is kept, or "" to keep none.
+priv fn run_app(root: str, share: str, drafts: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let s = State.new()
     let assets = assets_dir()
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -249,12 +268,16 @@ priv fn run_app(root: str, share: str) -> u8 needs { ui.WindowHost, ui.desktop.H
     }
     rescan(mut s, root)
     s.slot = std.text.show(s.slots.free())
+    if !drafts.is_empty() && load_draft(drafts) is .Some(d) { s.resume(d) }
     if has_flag("--crosshair") { s.mode = .Crosshair }
+    if has_flag("--no-panels") { on_panels(mut s) }
     s.refresh()
+    // What is open now is either the draft or a fresh start, so nothing needs saving yet.
+    let auto = Autosave { saved: .Some(s.draft()) }
     let spec = ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.Size { w: 1440.0, h: 860.0 }, min: .Some(ui.Size { w: MIN_W, h: MIN_H }),
+        kind: .Standard { initial_size: window_size(flag("--window")), min: .Some(ui.Size { w: MIN_W, h: MIN_H }),
             // A real unified toolbar, so macOS puts the window buttons where it does in every app.
-            toolbar: .Unified { sidebar_w: LIST_W } },
+            toolbar: .Unified { sidebar_w: 0.0 } },
         capacity: 1024,
     }
     let drawn: Option<Drawn> = .None
@@ -269,7 +292,11 @@ priv fn run_app(root: str, share: str) -> u8 needs { ui.WindowHost, ui.desktop.H
         if !opened && r.is_open(WINDOW) {
             opened = true
             changed = true
-            let _ = r.with_window(WINDOW) { mut w => upload_art(mut w, mut s, assets, root, share) }
+            let _ = r.with_window(WINDOW) { mut w =>
+                // macOS's own glass behind the whole window. Where the stage is thin, the desktop shows.
+                let _ = w.set_glass(ui.GlassKnobs { tint_rgb: 0x101014, tint_alpha: 0.4, ..ui.GlassKnobs.glass(.Regular, 0.0) })
+                upload_art(mut w, mut s, assets, root, share)
+            }
         }
         let todo = std.mem.take(mut s.effects)
         for e in todo {
@@ -280,7 +307,7 @@ priv fn run_app(root: str, share: str) -> u8 needs { ui.WindowHost, ui.desktop.H
         }
         if r.window(WINDOW) is .Some(info) {
             let (sw, _) = SCREENS[s.screen]
-            let stage = stage_size(info.w, info.h)
+            let stage = stage_size(s, info.w, info.h)
             let want = Drawn {
                 cross: s.work.cross, tint: s.tint, big: whole_px(CROSSHAIR_PT * ZOOMS[s.zoom] * info.scale),
                 real: whole_px(CROSSHAIR_PT * stage.w / sw.to_f32() * info.scale), inset: whole_px(CROSSHAIR_PT * info.scale),
@@ -295,11 +322,18 @@ priv fn run_app(root: str, share: str) -> u8 needs { ui.WindowHost, ui.desktop.H
                 }
             }
         }
+        if !drafts.is_empty() {
+            let asked = s.dialog.clone()
+            // While an edit waits to be saved, wake up again soon instead of when the user moves.
+            r.set_idle_wait_ms(if auto.tick(drafts, mut s, r.now_ns(), false) { 250 } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+            if s.dialog != asked { changed = true }
+        }
         if changed {
             r.invalidate_all()
             r.wake_now()
         }
     }
+    if !drafts.is_empty() { let _ = auto.tick(drafts, mut s, r.now_ns(), true) }
     if r.has_open_error(WINDOW) { 2 } else { 0 }
 }
 
@@ -316,6 +350,10 @@ pub fn main() -> u8 {
             return 0
         }
         if has_flag("--write-samples") { return write_samples(root) }
-        provide { ui.WindowHost, ui.desktop.Host.Live } { run_app(root, share) }
+        let own = flag("--draft-dir")
+        // A picture taken for a test must not touch the user's work.
+        let quiet = has_flag("--headless-render") && own.is_empty()
+        let drafts = if quiet { "" } else if own.is_empty() { support_dir(std.sys.Env.var("HOME") ?? "") } else { own }
+        provide { ui.WindowHost, ui.desktop.Host.Live } { run_app(root, share, drafts) }
     }
 }

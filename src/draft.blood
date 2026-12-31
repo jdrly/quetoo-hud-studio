@@ -1,0 +1,119 @@
+/// The work in progress, kept on disk so quitting or crashing never loses an edit. It lives in the
+/// studio's own folder: nothing here reads or writes Quetoo's.
+namespace hud_studio
+
+@derive(Eq, std.Json)
+pub struct Draft {
+    pub version: u64 = DRAFT_VERSION
+    pub mode: Mode = .Hud
+    pub name: str
+    pub opened: str = ""
+    pub source: str = ""
+    pub hud: Doc
+    pub crosshair: Crosshair
+    pub tint: Rgba = WHITE
+    pub slot: str = ""
+    pub own_slot: u64 = 0
+}
+
+pub const DRAFT_VERSION: u64 = 1
+
+/// The studio's folder in a home directory.
+pub fn support_dir(home: str) -> str { std.path.join(home, "Library/Application Support/Quetoo HUD Studio") }
+
+pub fn draft_path(dir: str) -> str { std.path.join(dir, "draft.json") }
+
+pub fn State.draft(s: State) -> Draft {
+    Draft {
+        mode: s.mode, name: s.name.clone(), opened: s.opened.clone(), source: s.source.clone(), hud: s.work.doc.clone(),
+        crosshair: s.work.cross, tint: s.tint, slot: s.slot.clone(), own_slot: s.own_slot,
+    }
+}
+
+/// Whether `d` is what the state would save, without copying either.
+pub fn Draft.matches(d: Draft, s: State) -> bool {
+    d.mode == s.mode && d.name == s.name && d.opened == s.opened && d.source == s.source && d.tint == s.tint
+        && d.slot == s.slot && d.own_slot == s.own_slot && d.crosshair == s.work.cross && d.hud == s.work.doc
+}
+
+/// Picks up where the draft left off. The undo history starts empty.
+pub fn State.resume(mut s: State, move d: Draft) {
+    s.mode = d.mode
+    s.name = d.name.clone()
+    s.opened = d.opened.clone()
+    s.source = d.source.clone()
+    s.tint = d.tint
+    s.slot = d.slot.clone()
+    s.own_slot = d.own_slot
+    s.work = Work { doc: d.hud.clone(), cross: d.crosshair }
+    s.undo = []
+    s.redo = []
+    s.last_edit = ""
+    s.refresh()
+}
+
+/// Whether every link in the arena leads somewhere and nothing loops, so a damaged file can't stop the app.
+priv fn is_sound(t: Tree) -> bool {
+    if t.nodes.is_empty() || t.nodes[0].parent != NONE { return false }
+    let todo: Vec<u64> = [0]
+    let seen: u64 = 0
+    while !todo.is_empty() {
+        let .Ok(ix) = (try todo.pop()) else { break }
+        seen += 1
+        if seen > t.nodes.len() { return false }
+        for k in t.nodes[ix].kids {
+            if k == 0 || k >= t.nodes.len() || t.nodes[k].parent != ix { return false }
+            todo.push(k)
+        }
+    }
+    for n in t.nodes { if n.parent != NONE && n.parent >= t.nodes.len() { return false } }
+    true
+}
+
+pub fn save_draft(dir: str, d: Draft) needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.make_dir_all(dir) catch { e => fail disk(e, "create") }
+    put(draft_path(dir), std.bytes.of_str(std.json.encode<Draft>(d)))?
+}
+
+/// The saved draft, or `.None` when there isn't one. A file that can't be used is set aside as
+/// `draft.json.bad`, so the next save doesn't destroy it.
+pub fn load_draft(dir: str) -> Option<Draft> needs { std.sys.Fs } {
+    let path = draft_path(dir)
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { return .None }
+    let text: Option<str> = try read_small(path)
+    let read: Option<Draft> = if text is .Some(t) { try std.json.decode<Draft>(t) } else { .None }
+    if read is .Some(d) && d.version == DRAFT_VERSION && is_sound(d.hud.tree) {
+        let out = d.clone()
+        // Hand-edited sizes are brought back into range.
+        for dim in d.crosshair.shape.dims() { out.crosshair.set(dim, d.crosshair.get(dim)) }
+        return .Some(out)
+    }
+    let _: Option<()> = try std.sys.Fs.rename(path, "$path.bad")
+    .None
+}
+
+/// Decides when to write: soon after an edit, but not for every step of a drag.
+pub struct Autosave { pub saved: Option<Draft> = .None, pub last_ns: u64 = 0, pub failed: bool = false }
+
+pub const SAVE_EVERY_NS: u64 = 500000000
+
+pub fn Autosave.is_due(a: Autosave, s: State) -> bool { !(a.saved is .Some(d) && d.matches(s)) }
+
+/// Saves the state if it changed and enough time went by, or right away when `now` is set. Returns
+/// whether a change is still waiting.
+pub fn Autosave.tick(mut a: Autosave, dir: str, mut s: State, ns: u64, now: bool) -> bool needs { std.sys.Fs } {
+    if !a.is_due(s) { return false }
+    if !now && (s.drag is .Some(_) || ns < a.last_ns + SAVE_EVERY_NS) { return true }
+    a.last_ns = ns
+    let d = s.draft()
+    let written: Option<()> = try save_draft(dir, d)
+    if written is .None {
+        // Said once: a full disk shouldn't interrupt every edit. The next change tries again.
+        if !a.failed && s.dialog == .None { s.dialog = .Failed { reason: "Your work can't be saved in $dir, so it will be gone when you quit. Install it to keep it." } }
+        a.failed = true
+    } else {
+        a.failed = false
+    }
+    a.saved = .Some(move d)
+    false
+}
